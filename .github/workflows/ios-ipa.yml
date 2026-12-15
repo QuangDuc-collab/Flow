@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       configuration:
-        description: 'Build configuration'
+        description: 'Release (cài chạy độc lập) hoặc Debug (Development Build kết nối Metro)'
         required: true
         default: 'Release'
         type: choice
@@ -30,48 +30,72 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies
+      - name: Install JS dependencies
         run: npm ci
 
       - name: Expo prebuild (iOS)
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
         run: |
           if [ "${{ inputs.include_widget }}" != "true" ]; then
             node -e '
               const fs = require("fs");
               const app = JSON.parse(fs.readFileSync("app.json", "utf8"));
-              app.expo.plugins = app.expo.plugins.filter(p => p !== "@bacons/apple-targets");
-              delete app.expo.ios.entitlements;
+              app.expo.plugins = app.expo.plugins.filter((p) => {
+                const name = Array.isArray(p) ? p[0] : p;
+                return name !== "@bacons/apple-targets";
+              });
+              if (app.expo.ios) delete app.expo.ios.entitlements;
               fs.writeFileSync("app.json", JSON.stringify(app, null, 2));
             '
           fi
-          npx expo prebuild --platform ios --clean
+          npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods
         working-directory: ios
         run: pod install
 
-      - name: Build unsigned archive
+      - name: Build unsigned iOS app
         working-directory: ios
         run: |
+          set -euo pipefail
+          WORKSPACE=$(find . -maxdepth 1 -name "*.xcworkspace" -print -quit | sed 's|^\./||')
+          if [ -z "$WORKSPACE" ]; then
+            echo "Không tìm thấy .xcworkspace trong thư mục ios/"
+            exit 1
+          fi
+          SCHEME="${WORKSPACE%.xcworkspace}"
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME configuration=${{ inputs.configuration }}"
+
           xcodebuild \
-            -workspace flow20.xcworkspace \
-            -scheme flow20 \
-            -configuration ${{ inputs.configuration }} \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration "${{ inputs.configuration }}" \
             -sdk iphoneos \
             -derivedDataPath build \
+            DEVELOPMENT_TEAM="" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build
 
-      - name: Package IPA
+      - name: Package unsigned IPA
         run: |
-          APP_PATH=$(find ios/build/Build/Products/${{ inputs.configuration }}-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          set -euo pipefail
+          PRODUCTS_DIR="ios/build/Build/Products/${{ inputs.configuration }}-iphoneos"
+          APP_PATH=$(find "$PRODUCTS_DIR" -maxdepth 1 -name "*.app" -print -quit)
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "Không tìm thấy file .app trong $PRODUCTS_DIR"
+            ls -la "$PRODUCTS_DIR" || true
+            exit 1
+          fi
+          rm -rf Payload Flow20-${{ inputs.configuration }}.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -qry Flow20-${{ inputs.configuration }}.ipa Payload
-          ls -lh Flow20-${{ inputs.configuration }}.ipa
+          zip -qry "Flow20-${{ inputs.configuration }}.ipa" Payload
+          ls -lh "Flow20-${{ inputs.configuration }}.ipa"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4

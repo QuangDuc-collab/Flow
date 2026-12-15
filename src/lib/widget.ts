@@ -38,13 +38,25 @@ export interface WidgetPayload {
 
 let lastJson = '';
 
+const WIDGET_STEP_TITLE: Record<string, string> = {
+  review: 'Ôn từ cũ',
+  learn: 'Nạp từ mới',
+  listen: 'Nghe & Đọc',
+  shadow: 'Shadowing',
+};
+
 export function syncWidget(day: DayProgress | undefined, streak: StreakState, cards: Card[]) {
   if (!storage) return;
   const mode = day?.mode ?? 'normal';
   const enabled = stepsFor(mode);
   const next = nextStep(day);
   let pool = dueCards(cards);
-  if (pool.length < 3) pool = [...pool, ...cards.filter((c) => c.state !== 'new').sort((a, b) => a.due - b.due).slice(0, 8)];
+  if (pool.length < 3) {
+    pool = [...pool, ...cards.filter((c) => c.state !== 'new').sort((a, b) => a.due - b.due).slice(0, 8)];
+  }
+  if (pool.length === 0) {
+    pool = cards.slice(0, 8);
+  }
   const words = Array.from(new Map(pool.map((c) => [c.id, c])).values())
     .slice(0, 12)
     .map((c) => ({ term: c.term, meaning: c.meaningVi, ipa: c.ipa }));
@@ -58,7 +70,7 @@ export function syncWidget(day: DayProgress | undefined, streak: StreakState, ca
     mode,
     steps: STEP_ORDER.filter((s) => enabled.includes(s)).map((s) => ({
       key: s,
-      title: STEP_META[s].title,
+      title: WIDGET_STEP_TITLE[s] ?? STEP_META[s].title,
       done: !!day?.steps[s].done,
       active: !day?.completed && s === next,
     })),

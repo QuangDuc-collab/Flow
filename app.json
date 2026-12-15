@@ -8,11 +8,16 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#05060A",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#05060A"
+    },
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.flow20.app",
-      "deploymentTarget": "17.0",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSMicrophoneUsageDescription": "Flow20 cần quyền micro để ghi âm giọng của bạn khi luyện Shadowing."
       },
       "entitlements": {
@@ -40,7 +45,12 @@
           "microphonePermission": "Flow20 cần quyền micro để ghi âm giọng của bạn khi luyện Shadowing."
         }
       ],
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "color": "#4C8DFF"
+        }
+      ],
       "@bacons/apple-targets"
     ]
   }

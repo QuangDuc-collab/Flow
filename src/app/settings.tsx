@@ -1,29 +1,39 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Linking, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { useStore } from '../store/useStore';
 import { Button, Card, Header, Icon, Pill, Screen, SectionLabel } from '../components/ui';
 import { C, R, T } from '../theme';
 import { GEMINI_MODELS, testGeminiKey } from '../lib/gemini';
-import { ensureNotificationPermission } from '../lib/notifications';
+import { ensureNotificationPermission, sendTestNotification } from '../lib/notifications';
 
-const PRESETS_REMIND: [number, number][] = [
-  [7, 30],
+const MODEL_NOTE: Record<string, string> = {
+  'gemini-2.5-flash': 'Nhanh · có gói miễn phí (khuyên dùng)',
+  'gemini-2.5-flash-lite': 'Siêu nhẹ · tiết kiệm hạn mức',
+  'gemini-2.5-pro': 'Chính xác cao · chậm hơn',
+};
+
+const QUICK_REMIND: [number, number][] = [
+  [7, 0],
   [12, 30],
   [20, 30],
   [21, 30],
-  [22, 0],
-];
-
-const PRESETS_SAVER: [number, number][] = [
-  [22, 30],
-  [23, 0],
-  [23, 30],
 ];
 
 const fmtHM = (h: number, m: number) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 
+const toMin = (h: number, m: number) => h * 60 + m;
+
+function stepTime(h: number, m: number, deltaMin: number): [number, number] {
+  const total = (toMin(h, m) + deltaMin + 1440) % 1440;
+  return [Math.floor(total / 60), total % 60];
+}
+
 export default function Settings() {
   const settings = useStore((s) => s.settings);
+  const lessons = useStore((s) => s.lessons);
+  const cards = useStore((s) => s.cards);
+  const streak = useStore((s) => s.streak);
   const update = useStore((s) => s.updateSettings);
   const resetAll = useStore((s) => s.resetAll);
   const init = useStore((s) => s.init);
@@ -32,9 +42,18 @@ export default function Settings() {
   const [testing, setTesting] = useState(false);
   const [showKey, setShowKey] = useState(false);
 
+  useEffect(() => {
+    setKey(settings.geminiKey);
+  }, [settings.geminiKey]);
+
+  const hasSavedKey = !!settings.geminiKey.trim();
+  const saverInvalid = toMin(settings.saverHour, settings.saverMinute) <= toMin(settings.reminderHour, settings.reminderMinute);
+
   const saveKey = () => {
-    update({ geminiKey: key.trim() });
-    Alert.alert('Đã lưu API key');
+    const trimmed = key.trim();
+    update({ geminiKey: trimmed });
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    Alert.alert(trimmed ? 'Đã lưu API key' : 'Đã xoá API key');
   };
 
   const testKey = async () => {
@@ -47,7 +66,11 @@ export default function Settings() {
     try {
       const ok = await testGeminiKey(k, settings.geminiModel);
       update({ geminiKey: k });
-      Alert.alert(ok ? 'Kết nối thành công' : 'Không phản hồi', ok ? `Model ${settings.geminiModel} hoạt động bình thường.` : 'Hãy kiểm tra lại key.');
+      Haptics.notificationAsync(ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error).catch(() => {});
+      Alert.alert(
+        ok ? 'Kết nối thành công' : 'Không phản hồi',
+        ok ? `Model ${settings.geminiModel} hoạt động bình thường.` : 'Hãy kiểm tra lại key.',
+      );
     } catch (e: any) {
       Alert.alert('Lỗi kết nối Gemini', e?.message ?? 'Không kiểm tra được key.');
     } finally {
@@ -66,15 +89,56 @@ export default function Settings() {
     update({ reminderEnabled: val });
   };
 
+  const setRemindTime = (h: number, m: number) => {
+    Haptics.selectionAsync().catch(() => {});
+    const patch: Partial<typeof settings> = { reminderHour: h, reminderMinute: m };
+    // Nếu giờ giữ chuỗi đang <= giờ nhắc chính, tự đẩy lên sau 90 phút (tối đa 23:45)
+    if (toMin(settings.saverHour, settings.saverMinute) <= toMin(h, m)) {
+      const next = Math.min(23 * 60 + 45, toMin(h, m) + 90);
+      patch.saverHour = Math.floor(next / 60);
+      patch.saverMinute = next % 60;
+    }
+    update(patch);
+  };
+
+  const setSaverTime = (h: number, m: number) => {
+    Haptics.selectionAsync().catch(() => {});
+    update({ saverHour: h, saverMinute: m });
+  };
+
+  const testNotif = async () => {
+    const ok = await sendTestNotification();
+    if (!ok) {
+      Alert.alert('Chưa cấp quyền thông báo', 'Hãy cho phép Flow20 gửi thông báo trong Cài đặt iOS.');
+    } else {
+      Alert.alert('Đã đặt thông báo thử', 'Thông báo sẽ hiện sau 3 giây.');
+    }
+  };
+
   return (
     <Screen>
       <Header title="Cài đặt" />
 
-      <SectionLabel right={<Text onPress={() => Linking.openURL('https://aistudio.google.com/apikey')} style={s.link}>Lấy key miễn phí</Text>}>
+      <SectionLabel
+        right={
+          <Text onPress={() => Linking.openURL('https://aistudio.google.com/apikey')} style={s.link}>
+            Lấy key miễn phí
+          </Text>
+        }
+      >
         Gemini AI
       </SectionLabel>
       <Card>
-        <Text style={T.small}>Dùng để chỉnh dấu câu transcript, trích xuất 5–7 từ B2–C1, chọn câu shadowing và tra từ theo ngữ cảnh.</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+          <Text style={T.h3}>Gemini API Key</Text>
+          <Pill
+            icon={hasSavedKey ? 'checkmark.circle.fill' : 'exclamationmark.circle'}
+            text={hasSavedKey ? 'Đã cấu hình' : 'Chưa có key'}
+            color={hasSavedKey ? C.green : C.amber}
+            bg={hasSavedKey ? C.greenSoft : C.amberSoft}
+          />
+        </View>
+        <Text style={T.small}>Chỉnh dấu câu transcript, trích 5–7 từ B2–C1, chọn câu shadowing và tra từ theo ngữ cảnh.</Text>
         <View style={s.inputRow}>
           <Icon name="key" size={14} color={C.textFaint} />
           <TextInput
@@ -102,19 +166,22 @@ export default function Settings() {
             const on = settings.geminiModel === m;
             return (
               <Pressable key={m} onPress={() => update({ geminiModel: m })} style={[s.opt, on && s.optOn]}>
-                <Text style={[T.mono, { fontSize: 13.5, color: on ? C.text : C.textDim }]}>{m}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={[T.mono, { fontSize: 13.5, color: on ? C.text : C.textDim }]}>{m}</Text>
+                  {MODEL_NOTE[m] ? <Text style={[T.small, { marginTop: 2 }]}>{MODEL_NOTE[m]}</Text> : null}
+                </View>
                 {on ? <Icon name="checkmark.circle.fill" size={16} color={C.blue} /> : null}
               </Pressable>
             );
           })}
         </View>
 
-        <Text style={[T.label, { marginTop: 18, marginBottom: 8 }]}>Số từ mới mỗi bài</Text>
+        <Text style={[T.label, { marginTop: 18, marginBottom: 8 }]}>Số từ mới trích xuất mỗi đoạn</Text>
         <View style={{ flexDirection: 'row', gap: 8 }}>
           {[5, 6, 7].map((n) => {
             const on = settings.newWordsPerDay === n;
             return (
-              <Pressable key={n} onPress={() => update({ newWordsPerDay: n })} style={[s.chip, on && s.chipOn]}>
+              <Pressable key={n} onPress={() => update({ newWordsPerDay: n })} style={[s.chip, { flex: 1, alignItems: 'center' }, on && s.chipOn]}>
                 <Text style={[T.mono, { color: on ? C.text : C.textDim, fontWeight: '600' }]}>{n} từ</Text>
               </Pressable>
             );
@@ -122,50 +189,73 @@ export default function Settings() {
         </View>
       </Card>
 
-      <SectionLabel>Nhắc nhở thông minh</SectionLabel>
+      <SectionLabel>Thông báo thông minh</SectionLabel>
       <Card>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <View style={{ flex: 1, paddingRight: 12 }}>
             <Text style={T.h3}>Nhắc học hằng ngày</Text>
-            <Text style={T.small}>Tự huỷ nhắc nhở cuối ngày nếu bạn đã học xong.</Text>
+            <Text style={T.small}>Tự động huỷ nhắc giữ chuỗi nếu hôm nay bạn đã hoàn thành.</Text>
           </View>
           <Switch value={settings.reminderEnabled} onValueChange={toggleReminder} trackColor={{ true: C.blue, false: C.card2 }} />
         </View>
 
         {settings.reminderEnabled ? (
           <>
-            <Text style={[T.label, { marginTop: 18, marginBottom: 8 }]}>Giờ nhắc chính</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {PRESETS_REMIND.map(([h, m]) => {
+            <TimePickerRow
+              label="Giờ học cố định"
+              hint="Mặc định 21:30 trước khi đi ngủ"
+              hour={settings.reminderHour}
+              minute={settings.reminderMinute}
+              onChange={setRemindTime}
+            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {QUICK_REMIND.map(([h, m]) => {
                 const on = settings.reminderHour === h && settings.reminderMinute === m;
                 return (
-                  <Pressable key={`${h}:${m}`} onPress={() => update({ reminderHour: h, reminderMinute: m })} style={[s.chip, on && s.chipOn]}>
-                    <Text style={[T.mono, { color: on ? C.text : C.textDim, fontSize: 13 }]}>{fmtHM(h, m)}</Text>
+                  <Pressable key={`${h}:${m}`} onPress={() => setRemindTime(h, m)} style={[s.quickChip, on && s.chipOn]}>
+                    <Text style={[T.mono, { fontSize: 12, color: on ? C.text : C.textDim }]}>{fmtHM(h, m)}</Text>
                   </Pressable>
                 );
               })}
             </View>
 
-            <Text style={[T.label, { marginTop: 16, marginBottom: 8 }]}>Nhắc giữ chuỗi (nếu chưa xong)</Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {PRESETS_SAVER.map(([h, m]) => {
-                const on = settings.saverHour === h && settings.saverMinute === m;
-                return (
-                  <Pressable key={`${h}:${m}`} onPress={() => update({ saverHour: h, saverMinute: m })} style={[s.chip, on && s.chipOn]}>
-                    <Text style={[T.mono, { color: on ? C.text : C.textDim, fontSize: 13 }]}>{fmtHM(h, m)}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <View style={s.divider} />
+
+            <TimePickerRow
+              label="Nhắc giữ chuỗi cuối ngày"
+              hint="Chỉ gửi khi bạn chưa hoàn thành bài trong ngày"
+              hour={settings.saverHour}
+              minute={settings.saverMinute}
+              onChange={setSaverTime}
+            />
+            {saverInvalid ? (
+              <Text style={[T.small, { color: C.amber, marginTop: 6 }]}>
+                Giờ nhắc giữ chuỗi cần muộn hơn giờ học cố định để được kích hoạt.
+              </Text>
+            ) : null}
+
+            <Button title="Gửi thông báo thử" small variant="secondary" icon="bell.badge" style={{ marginTop: 16 }} onPress={testNotif} />
           </>
         ) : null}
       </Card>
 
-      <SectionLabel>Dữ liệu</SectionLabel>
+      <SectionLabel>Dữ liệu ngoại tuyến</SectionLabel>
       <Card>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-          <Pill icon="internaldrive" text="Lưu ngoại tuyến trên máy" color={C.green} bg={C.greenSoft} />
+        <View style={s.metaGrid}>
+          <View style={s.metaBox}>
+            <Text style={[T.mono, { fontSize: 20, color: C.text }]}>{lessons.length}</Text>
+            <Text style={T.small}>Bài học</Text>
+          </View>
+          <View style={s.metaBox}>
+            <Text style={[T.mono, { fontSize: 20, color: C.text }]}>{cards.length}</Text>
+            <Text style={T.small}>Từ vựng</Text>
+          </View>
+          <View style={s.metaBox}>
+            <Text style={[T.mono, { fontSize: 20, color: C.blue }]}>{streak.current}</Text>
+            <Text style={T.small}>Streak</Text>
+          </View>
         </View>
+        <Text style={[T.small, { marginBottom: 14 }]}>Toàn bộ bài học đã tạo, từ vựng SRS và lịch sử được lưu cục bộ trên iPhone để ôn tập không cần mạng.</Text>
         <Button
           title="Khôi phục dữ liệu mẫu"
           variant="danger"
@@ -190,12 +280,51 @@ export default function Settings() {
   );
 }
 
+function TimePickerRow({
+  label,
+  hint,
+  hour,
+  minute,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  hour: number;
+  minute: number;
+  onChange: (h: number, m: number) => void;
+}) {
+  return (
+    <View style={s.timeRow}>
+      <View style={{ flex: 1, paddingRight: 10 }}>
+        <Text style={[T.body, { fontWeight: '600', fontSize: 15 }]}>{label}</Text>
+        <Text style={T.small}>{hint}</Text>
+      </View>
+      <View style={s.stepper}>
+        <Pressable onPress={() => onChange(...stepTime(hour, minute, -15))} hitSlop={6} style={s.stepBtn}>
+          <Icon name="minus" size={13} color={C.text} />
+        </Pressable>
+        <Text style={[T.mono, { fontSize: 17, fontWeight: '600', minWidth: 56, textAlign: 'center' }]}>{fmtHM(hour, minute)}</Text>
+        <Pressable onPress={() => onChange(...stepTime(hour, minute, 15))} hitSlop={6} style={s.stepBtn}>
+          <Icon name="plus" size={13} color={C.text} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 const s = StyleSheet.create({
   link: { color: C.blue, fontSize: 13, fontWeight: '600' },
   inputRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: C.bgElev, borderRadius: 12, paddingHorizontal: 12, marginTop: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   input: { flex: 1, color: C.text, paddingVertical: 12, fontSize: 14 },
   opt: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 12, borderRadius: R.md, backgroundColor: C.bgElev, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   optOn: { borderColor: C.blue, backgroundColor: C.blueSoft },
-  chip: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 10, backgroundColor: C.bgElev, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
+  chip: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 10, backgroundColor: C.bgElev, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
+  quickChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: C.bgElev, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   chipOn: { borderColor: C.blue, backgroundColor: C.blueSoft },
+  timeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 16 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: C.bgElev, borderRadius: 12, padding: 4, borderWidth: StyleSheet.hairlineWidth, borderColor: C.borderStrong },
+  stepBtn: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: C.card2 },
+  divider: { height: StyleSheet.hairlineWidth, backgroundColor: C.border, marginTop: 16 },
+  metaGrid: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  metaBox: { flex: 1, backgroundColor: C.bgElev, borderRadius: 12, paddingVertical: 12, alignItems: 'center', borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
 });

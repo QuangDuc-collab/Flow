@@ -79,3 +79,22 @@ export async function rescheduleReminders(settings: Settings, todayCompleted: bo
     console.warn('schedule notifications failed', e);
   }
 }
+
+export async function sendTestNotification(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  const granted = await ensureNotificationPermission(true);
+  if (!granted) return false;
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: 'Flow20 · Thông báo đang hoạt động',
+      body: 'Bạn sẽ nhận nhắc học đúng khung giờ đã chọn mỗi ngày.',
+      data: { url: '/session' },
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds: 3,
+      repeats: false,
+    },
+  });
+  return true;
+}
