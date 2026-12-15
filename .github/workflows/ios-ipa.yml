@@ -19,7 +19,7 @@ on:
 
 jobs:
   build-ipa:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - name: Select latest Xcode (Swift 6.2+)
         run: |
