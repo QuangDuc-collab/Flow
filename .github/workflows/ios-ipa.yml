@@ -1,0 +1,81 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: 'Build configuration'
+        required: true
+        default: 'Release'
+        type: choice
+        options:
+          - Release
+          - Debug
+      include_widget:
+        description: 'Bao gồm Widget Extension (nếu sideload bằng Apple ID miễn phí lỗi App Group hãy bỏ chọn)'
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Expo prebuild (iOS)
+        run: |
+          if [ "${{ inputs.include_widget }}" != "true" ]; then
+            node -e '
+              const fs = require("fs");
+              const app = JSON.parse(fs.readFileSync("app.json", "utf8"));
+              app.expo.plugins = app.expo.plugins.filter(p => p !== "@bacons/apple-targets");
+              delete app.expo.ios.entitlements;
+              fs.writeFileSync("app.json", JSON.stringify(app, null, 2));
+            '
+          fi
+          npx expo prebuild --platform ios --clean
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install
+
+      - name: Build unsigned archive
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -workspace flow20.xcworkspace \
+            -scheme flow20 \
+            -configuration ${{ inputs.configuration }} \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find ios/build/Build/Products/${{ inputs.configuration }}-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Flow20-${{ inputs.configuration }}.ipa Payload
+          ls -lh Flow20-${{ inputs.configuration }}.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flow20-${{ inputs.configuration }}-unsigned-ipa
+          path: Flow20-${{ inputs.configuration }}.ipa
+          retention-days: 14
