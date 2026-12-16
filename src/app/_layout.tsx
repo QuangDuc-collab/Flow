@@ -13,6 +13,8 @@ import { ensureNotificationPermission, rescheduleReminders } from '../lib/notifi
 
 SystemUI.setBackgroundColorAsync(C.bg).catch(() => {});
 
+let lastHandledNotifId = '';
+
 function useBackgroundSync() {
   const hydrated = useStore((s) => s.hydrated);
 
@@ -24,7 +26,16 @@ function useBackgroundSync() {
       const s = useStore.getState();
       const today = s.days[dateKey()];
       syncWidget(today, s.streak, s.cards);
-      const key = JSON.stringify([s.settings.reminderEnabled, s.settings.reminderHour, s.settings.reminderMinute, s.settings.saverHour, s.settings.saverMinute, !!today?.completed, s.streak.current, dateKey()]);
+      const key = JSON.stringify([
+        s.settings.reminderEnabled,
+        s.settings.reminderHour,
+        s.settings.reminderMinute,
+        s.settings.saverHour,
+        s.settings.saverMinute,
+        !!today?.completed,
+        s.streak.current,
+        dateKey(),
+      ]);
       if (key !== lastNotifKey) {
         lastNotifKey = key;
         rescheduleReminders(s.settings, !!today?.completed, s.streak.current);
@@ -37,7 +48,7 @@ function useBackgroundSync() {
     });
     const appSub = AppState.addEventListener('change', (st) => {
       if (st === 'active') {
-        useStore.getState().init(); // xử lý streak khi qua ngày mới
+        useStore.getState().init();
         run();
       }
     });
@@ -49,14 +60,19 @@ function useBackgroundSync() {
   }, [hydrated]);
 
   useEffect(() => {
-    const open = (url?: unknown) => {
-      if (typeof url === 'string') setTimeout(() => router.push(url as any), 300);
+    if (!hydrated) return;
+    const handle = (r: Notifications.NotificationResponse | null) => {
+      if (!r) return;
+      const id = r.notification.request.identifier;
+      if (id && id === lastHandledNotifId) return;
+      lastHandledNotifId = id;
+      const url = r.notification.request.content.data?.url;
+      if (typeof url === 'string') setTimeout(() => router.push(url as any), 200);
     };
-    const last = Notifications.getLastNotificationResponse();
-    if (last) open(last.notification.request.content.data?.url);
-    const sub = Notifications.addNotificationResponseReceivedListener((r) => open(r.notification.request.content.data?.url));
+    handle(Notifications.getLastNotificationResponse());
+    const sub = Notifications.addNotificationResponseReceivedListener(handle);
     return () => sub.remove();
-  }, []);
+  }, [hydrated]);
 }
 
 export default function RootLayout() {

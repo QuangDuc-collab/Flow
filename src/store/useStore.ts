@@ -10,6 +10,7 @@ import { completeToday, emptyDay, emptyStreak, reconcileStreak, stepsFor } from 
 export const DEFAULT_SETTINGS: Settings = {
   geminiKey: '',
   geminiModel: 'gemini-2.5-flash',
+  accent: 'en-GB',
   reminderEnabled: true,
   reminderHour: 21,
   reminderMinute: 30,
@@ -17,6 +18,16 @@ export const DEFAULT_SETTINGS: Settings = {
   saverMinute: 0,
   newWordsPerDay: 6,
 };
+
+export interface BackupPayload {
+  version: 1;
+  exportedAt: number;
+  lessons: Lesson[];
+  activeLessonId: string | null;
+  cards: Card[];
+  streak: StreakState;
+  days: Record<string, DayProgress>;
+}
 
 interface State {
   hydrated: boolean;
@@ -45,8 +56,11 @@ interface State {
 
   ensureToday: () => DayProgress;
   startSession: (mode: DayProgress['mode']) => DayProgress;
+  advanceExtraSegment: () => boolean;
   tickStep: (step: StepKey, seconds: number) => void;
   completeStep: (step: StepKey) => { dayCompleted: boolean; increased: boolean; earnedFreeze: boolean };
+  exportBackup: () => string;
+  importBackup: (raw: string) => { cards: number; lessons: number };
   resetAll: () => void;
 }
 
@@ -74,10 +88,11 @@ export const useStore = create<State>()(
             cards: seedCards(),
           });
         }
-        // Dọn dữ liệu ngày cũ (giữ ~1 năm)
+        // Bảo đảm settings cũ được bổ sung field mới (như accent)
+        const mergedSettings = { ...DEFAULT_SETTINGS, ...get().settings };
         const cutoff = dateKey(addDays(new Date(), -400));
         const days = Object.fromEntries(Object.entries(get().days).filter(([k]) => k >= cutoff));
-        set({ streak: reconcileStreak(get().streak), days });
+        set({ settings: mergedSettings, streak: reconcileStreak(get().streak), days });
       },
 
       updateSettings: (p) => set({ settings: { ...get().settings, ...p } }),
@@ -95,7 +110,6 @@ export const useStore = create<State>()(
           activeLessonId: id,
           lessons: get().lessons.map((l) => (l.id === id && segmentIndex !== undefined ? { ...l, currentSegment: segmentIndex } : l)),
         });
-        // Nếu hôm nay chưa bắt đầu bước có dùng bài học thì cập nhật bài cho hôm nay
         const today = get().days[dateKey()];
         if (today && !today.completed && !today.steps.learn.done && !today.steps.listen.done) {
           set({ days: { ...get().days, [today.date]: { ...today, lessonId: undefined, segmentIndex: undefined } } });
@@ -149,7 +163,7 @@ export const useStore = create<State>()(
             result.push(ex);
             continue;
           }
-          const c = newCard(v, { surface: v.surface, lessonId, videoId: lesson.videoId });
+          const c = newCard(v, { surface: v.surface, note: v.note, lessonId, videoId: lesson.videoId });
           toAdd.push(c);
           result.push(c);
         }
@@ -176,12 +190,75 @@ export const useStore = create<State>()(
         } else if (!day.completed && day.mode !== mode) {
           day = { ...day, mode };
         }
-        if (!day.lessonId) {
+        if (!day.lessonId || !get().lessons.some((l) => l.id === day.lessonId)) {
           const lesson = get().lessons.find((l) => l.id === get().activeLessonId) ?? get().lessons[0];
-          if (lesson) day = { ...day, lessonId: lesson.id, segmentIndex: Math.min(lesson.currentSegment, lesson.segments.length - 1) };
+          if (lesson) {
+            const nextUnfinished = lesson.segments.findIndex((s) => !s.completedAt);
+            const segIdx = nextUnfinished >= 0 ? Math.max(lesson.currentSegment, 0) : Math.min(lesson.currentSegment, lesson.segments.length - 1);
+            day = { ...day, lessonId: lesson.id, segmentIndex: Math.min(segIdx, lesson.segments.length - 1) };
+          }
         }
         set({ days: { ...get().days, [day.date]: day } });
         return day;
+      },
+
+      /** Cho phép học thêm đoạn video kế tiếp ngay trong cùng 1 ngày */
+      advanceExtraSegment: () => {
+        const k = dateKey();
+        const day = get().days[k];
+        const lessons = get().lessons;
+        const curLesson = lessons.find((l) => l.id === (day?.lessonId ?? get().activeLessonId)) ?? lessons[0];
+        if (!curLesson) return false;
+        const curIdx = day?.segmentIndex ?? curLesson.currentSegment;
+        if (curIdx + 1 < curLesson.segments.length) {
+          const nextIdx = curIdx + 1;
+          set({
+            activeLessonId: curLesson.id,
+            lessons: lessons.map((l) => (l.id === curLesson.id ? { ...l, currentSegment: nextIdx } : l)),
+            days: day
+              ? {
+                  ...get().days,
+                  [k]: {
+                    ...day,
+                    lessonId: curLesson.id,
+                    segmentIndex: nextIdx,
+                    steps: {
+                      ...day.steps,
+                      learn: { ...day.steps.learn, done: false },
+                      listen: { ...day.steps.listen, done: false },
+                      shadow: { ...day.steps.shadow, done: false },
+                    },
+                  },
+                }
+              : get().days,
+          });
+          return true;
+        }
+        // Chuyển sang bài học chưa xong tiếp theo trong thư viện
+        const nextLesson = lessons.find((l) => l.id !== curLesson.id && l.segments.some((s) => !s.completedAt));
+        if (!nextLesson) return false;
+        const nextIdx = Math.max(0, nextLesson.segments.findIndex((s) => !s.completedAt));
+        set({
+          activeLessonId: nextLesson.id,
+          lessons: lessons.map((l) => (l.id === nextLesson.id ? { ...l, currentSegment: nextIdx } : l)),
+          days: day
+            ? {
+                ...get().days,
+                [k]: {
+                  ...day,
+                  lessonId: nextLesson.id,
+                  segmentIndex: nextIdx,
+                  steps: {
+                    ...day.steps,
+                    learn: { ...day.steps.learn, done: false },
+                    listen: { ...day.steps.listen, done: false },
+                    shadow: { ...day.steps.shadow, done: false },
+                  },
+                },
+              }
+            : get().days,
+        });
+        return true;
       },
 
       tickStep: (step, seconds) => {
@@ -202,28 +279,67 @@ export const useStore = create<State>()(
         let increased = false;
         let earnedFreeze = false;
         const patch: Partial<State> = {};
+
+        // Đánh dấu đoạn video đã học khi hoàn thành toàn bộ các mục
+        if (allDone && day.mode === 'normal' && day.lessonId !== undefined && day.segmentIndex !== undefined) {
+          const segIdx = day.segmentIndex;
+          const updatedLessons = get().lessons.map((l) => {
+            if (l.id !== day.lessonId) return l;
+            const segments = l.segments.map((s) => (s.index === segIdx ? { ...s, completedAt: s.completedAt ?? k } : s));
+            const nextUnfinished = segments.findIndex((s, idx) => idx > segIdx && !s.completedAt);
+            const fallbackUnfinished = segments.findIndex((s) => !s.completedAt);
+            const nextCur = nextUnfinished >= 0 ? nextUnfinished : fallbackUnfinished >= 0 ? fallbackUnfinished : segments.length - 1;
+            return { ...l, currentSegment: nextCur, segments };
+          });
+          patch.lessons = updatedLessons;
+
+          // Nếu bài hiện tại đã học hết toàn bộ các đoạn, tự chọn bài kế tiếp chưa học xong cho ngày mai
+          const finishedLesson = updatedLessons.find((l) => l.id === day.lessonId);
+          if (finishedLesson && finishedLesson.segments.every((s) => !!s.completedAt)) {
+            const another = updatedLessons.find((l) => l.id !== day.lessonId && l.segments.some((s) => !s.completedAt));
+            if (another) patch.activeLessonId = another.id;
+          }
+        }
+
         if (allDone && !day.completed) {
           day = { ...day, completed: true, completedAt: Date.now() };
           const r = completeToday(get().streak, day.mode, k);
           patch.streak = r.streak;
           increased = r.increased;
           earnedFreeze = r.earnedFreeze;
-          // Đánh dấu đoạn video đã học & chuyển sang đoạn kế tiếp cho ngày mai
-          if (day.mode === 'normal' && day.lessonId !== undefined && day.segmentIndex !== undefined) {
-            const segIdx = day.segmentIndex;
-            patch.lessons = get().lessons.map((l) =>
-              l.id !== day.lessonId
-                ? l
-                : {
-                    ...l,
-                    currentSegment: Math.min(Math.max(l.currentSegment, segIdx + 1), l.segments.length - 1),
-                    segments: l.segments.map((s) => (s.index === segIdx ? { ...s, completedAt: k } : s)),
-                  },
-            );
-          }
         }
         set({ ...patch, days: { ...get().days, [k]: day } });
         return { dayCompleted: allDone, increased, earnedFreeze };
+      },
+
+      exportBackup: () => {
+        const s = get();
+        const payload: BackupPayload = {
+          version: 1,
+          exportedAt: Date.now(),
+          lessons: s.lessons,
+          activeLessonId: s.activeLessonId,
+          cards: s.cards,
+          streak: s.streak,
+          days: s.days,
+        };
+        return JSON.stringify(payload);
+      },
+
+      importBackup: (raw) => {
+        const parsed = JSON.parse(raw.trim()) as Partial<BackupPayload>;
+        if (!Array.isArray(parsed.cards) || !Array.isArray(parsed.lessons)) {
+          throw new Error('Dữ liệu sao lưu không đúng định dạng Flow20.');
+        }
+        set({
+          seeded: true,
+          lessons: parsed.lessons,
+          activeLessonId: parsed.activeLessonId ?? parsed.lessons[0]?.id ?? null,
+          cards: parsed.cards,
+          streak: parsed.streak ? reconcileStreak(parsed.streak) : get().streak,
+          days: parsed.days ?? get().days,
+        });
+        return { cards: parsed.cards.length, lessons: parsed.lessons.length };
       },
 
       resetAll: () =>

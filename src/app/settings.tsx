@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Linking, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useStore } from '../store/useStore';
 import { Button, Card, Header, Icon, Pill, Screen, SectionLabel } from '../components/ui';
 import { C, R, T } from '../theme';
 import { GEMINI_MODELS, testGeminiKey } from '../lib/gemini';
 import { ensureNotificationPermission, sendTestNotification } from '../lib/notifications';
+import { speak } from '../lib/speech';
+import type { Accent } from '../types';
 
 const MODEL_NOTE: Record<string, string> = {
   'gemini-2.5-flash': 'Nhanh · có gói miễn phí (khuyên dùng)',
@@ -21,7 +24,6 @@ const QUICK_REMIND: [number, number][] = [
 ];
 
 const fmtHM = (h: number, m: number) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-
 const toMin = (h: number, m: number) => h * 60 + m;
 
 function stepTime(h: number, m: number, deltaMin: number): [number, number] {
@@ -35,6 +37,8 @@ export default function Settings() {
   const cards = useStore((s) => s.cards);
   const streak = useStore((s) => s.streak);
   const update = useStore((s) => s.updateSettings);
+  const exportBackup = useStore((s) => s.exportBackup);
+  const importBackup = useStore((s) => s.importBackup);
   const resetAll = useStore((s) => s.resetAll);
   const init = useStore((s) => s.init);
 
@@ -92,7 +96,6 @@ export default function Settings() {
   const setRemindTime = (h: number, m: number) => {
     Haptics.selectionAsync().catch(() => {});
     const patch: Partial<typeof settings> = { reminderHour: h, reminderMinute: m };
-    // Nếu giờ giữ chuỗi đang <= giờ nhắc chính, tự đẩy lên sau 90 phút (tối đa 23:45)
     if (toMin(settings.saverHour, settings.saverMinute) <= toMin(h, m)) {
       const next = Math.min(23 * 60 + 45, toMin(h, m) + 90);
       patch.saverHour = Math.floor(next / 60);
@@ -113,6 +116,44 @@ export default function Settings() {
     } else {
       Alert.alert('Đã đặt thông báo thử', 'Thông báo sẽ hiện sau 3 giây.');
     }
+  };
+
+  const chooseAccent = (accent: Accent) => {
+    update({ accent });
+    speak('Unprecedented resilience in the long run.', { accent });
+  };
+
+  const handleExport = async () => {
+    const json = exportBackup();
+    await Clipboard.setStringAsync(json);
+    try {
+      await Share.share({ message: json, title: 'flow20-backup.json' });
+    } catch {
+      Alert.alert('Đã sao chép bản sao lưu', 'Dữ liệu JSON đã được chép vào bộ nhớ tạm. Bạn có thể dán lưu vào Ghi chú hoặc Tệp.');
+    }
+  };
+
+  const handleImportClipboard = async () => {
+    const raw = await Clipboard.getStringAsync();
+    if (!raw || !raw.trim().startsWith('{')) {
+      Alert.alert('Chưa có dữ liệu trong Clipboard', 'Hãy sao chép nội dung JSON bản sao lưu Flow20 trước, rồi bấm nút này.');
+      return;
+    }
+    Alert.alert('Khôi phục từ bản sao lưu?', 'Dữ liệu hiện tại trên máy sẽ được thay bằng bản sao lưu trong Clipboard.', [
+      { text: 'Huỷ', style: 'cancel' },
+      {
+        text: 'Khôi phục',
+        onPress: () => {
+          try {
+            const r = importBackup(raw);
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            Alert.alert('Khôi phục thành công', `Đã nạp ${r.lessons} bài học và ${r.cards} thẻ từ vựng.`);
+          } catch (e: any) {
+            Alert.alert('Bản sao lưu không hợp lệ', e?.message ?? 'Không đọc được JSON.');
+          }
+        },
+      },
+    ]);
   };
 
   return (
@@ -189,6 +230,26 @@ export default function Settings() {
         </View>
       </Card>
 
+      <SectionLabel>Giọng phát âm ngoại tuyến</SectionLabel>
+      <Card>
+        <Text style={[T.small, { marginBottom: 10 }]}>Dùng bộ đọc tự nhiên trên iOS để nghe phát âm từ & ví dụ ngay cả khi không có mạng.</Text>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(
+            [
+              ['en-GB', 'Anh – Anh (IELTS)'],
+              ['en-US', 'Anh – Mỹ'],
+            ] as [Accent, string][]
+          ).map(([acc, label]) => {
+            const on = (settings.accent ?? 'en-GB') === acc;
+            return (
+              <Pressable key={acc} onPress={() => chooseAccent(acc)} style={[s.chip, { flex: 1, alignItems: 'center' }, on && s.chipOn]}>
+                <Text style={{ color: on ? C.text : C.textDim, fontWeight: '600', fontSize: 13.5 }}>{label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Card>
+
       <SectionLabel>Thông báo thông minh</SectionLabel>
       <Card>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -229,9 +290,7 @@ export default function Settings() {
               onChange={setSaverTime}
             />
             {saverInvalid ? (
-              <Text style={[T.small, { color: C.amber, marginTop: 6 }]}>
-                Giờ nhắc giữ chuỗi cần muộn hơn giờ học cố định để được kích hoạt.
-              </Text>
+              <Text style={[T.small, { color: C.amber, marginTop: 6 }]}>Giờ nhắc giữ chuỗi cần muộn hơn giờ học cố định để được kích hoạt.</Text>
             ) : null}
 
             <Button title="Gửi thông báo thử" small variant="secondary" icon="bell.badge" style={{ marginTop: 16 }} onPress={testNotif} />
@@ -239,7 +298,7 @@ export default function Settings() {
         ) : null}
       </Card>
 
-      <SectionLabel>Dữ liệu ngoại tuyến</SectionLabel>
+      <SectionLabel>Sao lưu & Dữ liệu ngoại tuyến</SectionLabel>
       <Card>
         <View style={s.metaGrid}>
           <View style={s.metaBox}>
@@ -255,7 +314,13 @@ export default function Settings() {
             <Text style={T.small}>Streak</Text>
           </View>
         </View>
-        <Text style={[T.small, { marginBottom: 14 }]}>Toàn bộ bài học đã tạo, từ vựng SRS và lịch sử được lưu cục bộ trên iPhone để ôn tập không cần mạng.</Text>
+        <Text style={[T.small, { marginBottom: 12 }]}>
+          Xuất bản sao lưu JSON ra Tệp / iCloud hoặc Ghi chú để giữ an toàn toàn bộ Streak và kho từ vựng khi cài lại app.
+        </Text>
+        <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+          <Button title="Xuất sao lưu" small variant="secondary" icon="square.and.arrow.up" style={{ flex: 1 }} onPress={handleExport} />
+          <Button title="Nhập từ Clipboard" small variant="secondary" icon="doc.on.clipboard" style={{ flex: 1 }} onPress={handleImportClipboard} />
+        </View>
         <Button
           title="Khôi phục dữ liệu mẫu"
           variant="danger"

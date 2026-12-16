@@ -4,7 +4,8 @@ import * as Haptics from 'expo-haptics';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore } from '../store/useStore';
 import { lookupFreeDictionary, lookupWord, Lookup } from '../lib/gemini';
-import { Button, Pill } from './ui';
+import { speak } from '../lib/speech';
+import { Button, Icon, Pill } from './ui';
 import { C, R, T } from '../theme';
 import type { Sentence, VocabItem } from '../types';
 
@@ -32,7 +33,7 @@ export function WordSheet({ target, onClose, videoId, lessonId }: { target: Word
     setNote('');
     if (target.vocab) {
       const v = target.vocab;
-      setData({ term: v.term, ipa: v.ipa, pos: v.pos, meaningVi: v.meaningVi });
+      setData({ term: v.term, ipa: v.ipa, pos: v.pos, meaningVi: v.meaningVi, note: v.note });
       return;
     }
     const key = `${target.word}|${target.sentence.text}`;
@@ -54,7 +55,13 @@ export function WordSheet({ target, onClose, videoId, lessonId }: { target: Word
       }
       if (!r) {
         r = await lookupFreeDictionary(target.word);
-        if (r && alive) setNote(settings.geminiKey ? 'Không gọi được Gemini — đang hiển thị định nghĩa tiếng Anh.' : 'Định nghĩa tiếng Anh (thêm Gemini key để có nghĩa tiếng Việt theo ngữ cảnh).');
+        if (r && alive) {
+          setNote(
+            settings.geminiKey
+              ? 'Không gọi được Gemini — đang hiển thị định nghĩa tiếng Anh.'
+              : 'Định nghĩa tiếng Anh (thêm Gemini key để có nghĩa tiếng Việt theo ngữ cảnh).',
+          );
+        }
       }
       if (!alive) return;
       if (r) cache.set(key, r);
@@ -76,6 +83,7 @@ export function WordSheet({ target, onClose, videoId, lessonId }: { target: Word
       ipa: data.ipa,
       pos: data.pos,
       meaningVi: data.meaningVi || '(chưa có nghĩa)',
+      note: data.note,
       example: target.sentence.text,
       surface: target.vocab?.surface ?? target.word,
       start: target.sentence.start,
@@ -98,17 +106,25 @@ export function WordSheet({ target, onClose, videoId, lessonId }: { target: Word
           </View>
         ) : (
           <>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <Text style={s.term}>{data.term}</Text>
-              {data.pos ? <Pill text={data.pos} color={C.violet} bg={C.violetSoft} /> : null}
-              {target?.vocab ? <Pill text="từ mục tiêu" color={C.blue} bg={C.blueSoft} /> : null}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap', flex: 1 }}>
+                <Text style={s.term}>{data.term}</Text>
+                {data.pos ? <Pill text={data.pos} color={C.violet} bg={C.violetSoft} /> : null}
+                {target?.vocab ? <Pill text="từ mục tiêu" color={C.blue} bg={C.blueSoft} /> : null}
+              </View>
+              <Pressable onPress={() => speak(data.term)} hitSlop={8} style={s.speakBtn}>
+                <Icon name="speaker.wave.2.fill" size={16} color={C.blue} />
+              </Pressable>
             </View>
             {data.ipa ? <Text style={[T.mono, { color: C.textDim, marginTop: 4 }]}>{data.ipa}</Text> : null}
             <Text style={[T.body, { marginTop: 12, fontSize: 17 }]}>{data.meaningVi || '—'}</Text>
+            {data.note ? <Text style={[T.small, { marginTop: 6, color: C.blue }]}>{data.note}</Text> : null}
             {note ? <Text style={[T.small, { marginTop: 8, color: C.amber }]}>{note}</Text> : null}
-            <Text style={[T.dim, { marginTop: 12, fontStyle: 'italic' }]} numberOfLines={3}>
-              “{target?.sentence.text}”
-            </Text>
+            <Pressable onPress={() => target?.sentence.text && speak(target.sentence.text)}>
+              <Text style={[T.dim, { marginTop: 12, fontStyle: 'italic' }]} numberOfLines={3}>
+                “{target?.sentence.text}”
+              </Text>
+            </Pressable>
             <Button
               style={{ marginTop: 18 }}
               icon={saved || exists ? 'checkmark' : 'plus'}
@@ -129,4 +145,5 @@ const s = StyleSheet.create({
   sheet: { backgroundColor: C.card, borderTopLeftRadius: R.xl, borderTopRightRadius: R.xl, padding: 20, borderWidth: StyleSheet.hairlineWidth, borderColor: C.borderStrong },
   grabber: { alignSelf: 'center', width: 38, height: 4, borderRadius: 2, backgroundColor: C.borderStrong, marginBottom: 14 },
   term: { color: C.text, fontSize: 24, fontWeight: '700', letterSpacing: -0.4 },
+  speakBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: C.blueSoft },
 });

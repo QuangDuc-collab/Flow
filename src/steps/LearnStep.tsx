@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { useStore } from '../store/useStore';
 import { cloze } from '../lib/srs';
+import { speak } from '../lib/speech';
 import { Button, Empty, FadeIn, Icon, Pill } from '../components/ui';
 import { Highlighted } from '../components/Highlighted';
 import { C, R, T } from '../theme';
@@ -20,7 +21,7 @@ const shuffle = <X,>(a: X[]) => {
   return b;
 };
 
-export function LearnStep({ lesson, segment, player, onDone, showPlayer, timeUp }: StepProps) {
+export function LearnStep({ lesson, segment, player, lastEvent, onDone, showPlayer, timeUp }: StepProps) {
   const introduce = useStore((s) => s.introduceLessonVocab);
   const graduate = useStore((s) => s.graduateNewCards);
   const cards = useStore((s) => s.cards);
@@ -34,11 +35,21 @@ export function LearnStep({ lesson, segment, player, onDone, showPlayer, timeUp 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lesson?.id, segment?.index]);
 
+  // Reset icon đang phát khi clip video kết thúc
+  useEffect(() => {
+    if (lastEvent?.type === 'clipEnd' || lastEvent?.type === 'paused') {
+      setPlayingIdx(null);
+    }
+  }, [lastEvent]);
+
   const play = (v: VocabItem, i: number) => {
-    if (v.start === undefined || v.end === undefined) return;
+    if (v.start === undefined || v.end === undefined) {
+      speak(v.example || v.term);
+      return;
+    }
     showPlayer(true);
     setPlayingIdx(i);
-    player.current?.clip(Math.max(0, v.start - 0.2), v.end + 0.3);
+    player.current?.clip(Math.max(0, v.start - 0.2), v.end + 0.35);
   };
 
   const finish = () => {
@@ -83,9 +94,22 @@ export function LearnStep({ lesson, segment, player, onDone, showPlayer, timeUp 
                   <Text style={s.term}>{v.term}</Text>
                   {v.ipa ? <Text style={[T.mono, { color: C.textDim, fontSize: 12.5, marginTop: 2 }]}>{v.ipa}</Text> : null}
                 </View>
-                <Pill text={v.pos} color={C.violet} bg={C.violetSoft} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Pill text={v.pos} color={C.violet} bg={C.violetSoft} />
+                  <Pressable
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      speak(v.term);
+                    }}
+                    hitSlop={8}
+                    style={s.speakBtn}
+                  >
+                    <Icon name="speaker.wave.2.fill" size={14} color={C.blue} />
+                  </Pressable>
+                </View>
               </View>
               <Text style={[T.body, { marginTop: 10 }]}>{v.meaningVi}</Text>
+              {v.note ? <Text style={[T.small, { color: C.blue, marginTop: 4 }]}>{v.note}</Text> : null}
               <Pressable onPress={() => play(v, i)} style={({ pressed }) => [s.example, playingIdx === i && { borderColor: C.blue }, pressed && { opacity: 0.7 }]}>
                 <Icon name={playingIdx === i ? 'speaker.wave.2.fill' : 'play.circle'} size={16} color={C.blue} />
                 <Highlighted text={v.example} terms={[v.surface ?? '', v.term]} style={{ ...T.dim, flex: 1, color: C.text }} />
@@ -190,6 +214,7 @@ const s = StyleSheet.create({
   wrap: { padding: 18, gap: 12 },
   card: { backgroundColor: C.card, borderRadius: R.lg, padding: 16, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   term: { color: C.text, fontSize: 21, fontWeight: '700', letterSpacing: -0.4 },
+  speakBtn: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: C.blueSoft },
   example: { flexDirection: 'row', gap: 10, alignItems: 'flex-start', marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: C.bgElev, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   option: { padding: 15, borderRadius: R.md, backgroundColor: C.card2, borderWidth: StyleSheet.hairlineWidth, borderColor: C.borderStrong },
   bar: { height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.08)', overflow: 'hidden' },

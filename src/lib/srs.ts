@@ -69,6 +69,7 @@ export function newCard(v: Partial<VocabItem> & { term: string; meaningVi: strin
     ipa: v.ipa ?? '',
     pos: v.pos ?? '',
     meaningVi: v.meaningVi,
+    note: v.note,
     example: v.example ?? '',
     start: v.start,
     end: v.end,
@@ -83,19 +84,73 @@ export function newCard(v: Partial<VocabItem> & { term: string; meaningVi: strin
   };
 }
 
-/** Tạo câu khuyết từ: thay từ/cụm từ (hoặc dạng biến thể) bằng ____ */
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Tìm vị trí khớp theo đúng ranh giới từ (tránh cắt giữa từ dài như "act" trong "actually") */
+export function findTermRange(text: string, phrase: string): [number, number] | null {
+  const p = phrase.trim();
+  if (!p) return null;
+  const left = /^\w/.test(p) ? '\\b' : '';
+  const right = /\w$/.test(p) ? '\\b' : '';
+  const re = new RegExp(`${left}${escRe(p)}${right}`, 'i');
+  const m = re.exec(text);
+  return m ? [m.index, m.index + m[0].length] : null;
+}
+
+/** Tạo câu khuyết từ: thay từ/cụm từ (hoặc dạng biến thể) bằng _____ */
 export function cloze(example: string, term: string, surface?: string): string | null {
   const candidates = [surface, term].filter(Boolean) as string[];
   for (const t of candidates) {
-    const idx = example.toLowerCase().indexOf(t.toLowerCase());
-    if (idx >= 0) return example.slice(0, idx) + '_____' + example.slice(idx + t.length);
+    const r = findTermRange(example, t);
+    if (r) return example.slice(0, r[0]) + '_____' + example.slice(r[1]);
   }
   // Thử khớp theo gốc từ (bỏ đuôi -s/-ed/-ing) cho từ đơn
-  const words = term.toLowerCase().split(/\s+/).filter((w) => !['something', 'someone', 'sb', 'sth', 'a', 'an', 'the', 'be'].includes(w));
+  const words = term
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => !['something', 'someone', 'somebody', 'sb', 'sth', 'a', 'an', 'the', 'be', 'oneself'].includes(w));
   if (words.length === 1 && words[0].length > 3) {
     const stem = words[0].replace(/(e|ed|es|s|ing)$/, '');
-    const re = new RegExp(`\\b${stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[a-z]*\\b`, 'i');
+    const re = new RegExp(`\\b${escRe(stem)}[a-z]*\\b`, 'i');
     if (re.test(example)) return example.replace(re, '_____');
   }
   return null;
+}
+
+const normSpell = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/\b(something|someone|somebody|sth|sb)\b/g, '')
+    .replace(/[^a-z0-9'\s-]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** Kiểm tra chính tả cho chế độ Active Typing (chấp nhận cả dạng gốc lẫn dạng trong câu ví dụ) */
+export function checkSpelling(input: string, card: Pick<Card, 'term' | 'surface'>): { exact: boolean; close: boolean; target: string } {
+  const user = normSpell(input);
+  if (!user) return { exact: false, close: false, target: card.term };
+  const targets = [card.term, card.surface].filter(Boolean) as string[];
+  for (const t of targets) {
+    const nt = normSpell(t);
+    const rawT = t.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (user === nt || user === rawT) return { exact: true, close: true, target: t };
+  }
+  const primary = normSpell(card.term);
+  const dist = levenshtein(user, primary);
+  return { exact: false, close: primary.length >= 5 && dist <= 1, target: card.term };
+}
+
+function levenshtein(a: string, b: string): number {
+  const dp = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[b.length];
 }

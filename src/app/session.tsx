@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
@@ -10,6 +10,7 @@ import { C, T } from '../theme';
 import { dateKey, fmtClock } from '../lib/date';
 import { nextStep, STEP_META, stepDuration, stepsFor } from '../lib/streak';
 import { ensureSegmentProcessed } from '../lib/lessons';
+import { stopSpeaking } from '../lib/speech';
 import { ReviewStep } from '../steps/ReviewStep';
 import { LearnStep } from '../steps/LearnStep';
 import { ListenStep } from '../steps/ListenStep';
@@ -30,6 +31,7 @@ export default function Session() {
   const mode: DayProgress['mode'] = params.mode === 'emergency' ? 'emergency' : 'normal';
 
   const startSession = useStore((s) => s.startSession);
+  const advanceExtra = useStore((s) => s.advanceExtraSegment);
   const tickStep = useStore((s) => s.tickStep);
   const completeStep = useStore((s) => s.completeStep);
   const day = useStore((s) => s.days[dateKey()]);
@@ -49,21 +51,25 @@ export default function Session() {
   const [, setTick] = useState(0);
   const warnedTimeUp = useRef<string>('');
 
-  // Khởi tạo buổi học
+  const prepareCurrentSegment = useCallback(async (lessonId?: string, segIdx?: number) => {
+    setPreparing(true);
+    setWarning('');
+    if (lessonId !== undefined && segIdx !== undefined) {
+      const r = await ensureSegmentProcessed(lessonId, segIdx);
+      if (r.warning) setWarning(r.warning);
+    }
+    setPreparing(false);
+  }, []);
+
+  // Khởi tạo & phản hồi deep link từ Widget / Notification
   useEffect(() => {
     const d = startSession(mode);
-    const steps = stepsFor(d.mode);
+    const enabled = stepsFor(d.mode);
     const requested = params.step as StepKey | undefined;
-    setStep(requested && steps.includes(requested) ? requested : nextStep(d));
-    (async () => {
-      if (d.lessonId !== undefined && d.segmentIndex !== undefined) {
-        const r = await ensureSegmentProcessed(d.lessonId, d.segmentIndex);
-        if (r.warning) setWarning(r.warning);
-      }
-      setPreparing(false);
-    })();
+    setStep(requested && enabled.includes(requested) ? requested : nextStep(d));
+    prepareCurrentSegment(d.lessonId, d.segmentIndex);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [params.mode, params.step]);
 
   const lesson = lessons.find((l) => l.id === day?.lessonId) ?? null;
   const segment = lesson && day?.segmentIndex !== undefined ? lesson.segments[day.segmentIndex] ?? null : null;
@@ -93,9 +99,18 @@ export default function Session() {
   }, [step, preparing, paused, finished, flush]);
 
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (s) => s !== 'active' && flush());
+    const sub = AppState.addEventListener('change', (st) => st !== 'active' && flush());
     return () => sub.remove();
   }, [flush]);
+
+  // Khi bấm Tạm dừng đồng hồ → tạm dừng luôn video & giọng đọc
+  useEffect(() => {
+    if (paused) {
+      player.current?.stopLoop();
+      player.current?.pause();
+      stopSpeaking();
+    }
+  }, [paused]);
 
   const spent = step && day ? day.steps[step].seconds + pending.current : 0;
   const dur = step ? stepDuration(step, curMode) : 0;
@@ -113,34 +128,69 @@ export default function Session() {
   useEffect(() => {
     setPlayerVisible(step === 'listen' || step === 'shadow');
     if (step === 'review') player.current?.pause();
+    stopSpeaking();
   }, [step]);
 
   const onDone = () => {
     if (!step) return;
     flush();
     player.current?.stopLoop();
+    stopSpeaking();
+    const wasAlreadyCompleted = !!day?.completed;
     const r = completeStep(step);
-    if (r.dayCompleted) {
+    const d = useStore.getState().days[dateKey()];
+    const enabled = stepsFor(d.mode);
+
+    if (r.dayCompleted && !wasAlreadyCompleted) {
       player.current?.pause();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       setTimeout(() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {}), 180);
       setFinished({ increased: r.increased, earnedFreeze: r.earnedFreeze });
       return;
     }
-    const d = useStore.getState().days[dateKey()];
-    const next = stepsFor(d.mode).find((s) => !d.steps[s].done);
-    if (next) setStep(next);
+
+    // Nếu còn mục chưa xong thì sang mục đó; nếu đang học thêm (cả 4 mục đều done) thì đi tuần tự
+    const undone = enabled.find((k) => !d.steps[k].done);
+    if (undone) {
+      setStep(undone);
+      return;
+    }
+    const idx = enabled.indexOf(step);
+    if (idx >= 0 && idx + 1 < enabled.length) {
+      setStep(enabled[idx + 1]);
+    } else {
+      player.current?.pause();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setFinished({ increased: r.increased, earnedFreeze: r.earnedFreeze });
+    }
   };
 
   const switchStep = (k: StepKey) => {
     flush();
     player.current?.stopLoop();
+    stopSpeaking();
     setStep(k);
   };
 
   const close = () => {
     flush();
+    player.current?.stopLoop();
+    player.current?.pause();
+    stopSpeaking();
     router.canGoBack() ? router.back() : router.replace('/');
+  };
+
+  const startNextSegmentNow = () => {
+    setFinished(null);
+    if (!advanceExtra()) {
+      Alert.alert('Đã hoàn thành toàn bộ đoạn có sẵn', 'Hãy dán thêm video YouTube mới ở Trang chủ.', [
+        { text: 'Về trang chủ', onPress: () => router.replace('/') },
+      ]);
+      return;
+    }
+    const d = useStore.getState().days[dateKey()];
+    setStep('learn');
+    prepareCurrentSegment(d?.lessonId, d?.segmentIndex);
   };
 
   if (!step) return <View style={{ flex: 1, backgroundColor: C.bg }} />;
@@ -228,9 +278,9 @@ export default function Session() {
             <Button title="Về trang chủ" onPress={close} />
           </View>
         ) : selfScroll ? (
-          <StepView key={step} {...stepProps} />
+          <StepView key={`${step}-${segment?.index ?? 0}`} {...stepProps} />
         ) : (
-          <ScrollView key={step} contentContainerStyle={{ paddingBottom: insets.bottom + 40 }} showsVerticalScrollIndicator={false}>
+          <ScrollView key={`${step}-${segment?.index ?? 0}`} contentContainerStyle={{ paddingBottom: insets.bottom + 40 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <StepView {...stepProps} />
           </ScrollView>
         )}
@@ -247,6 +297,7 @@ export default function Session() {
       <CompleteModal
         visible={!!finished}
         result={finished}
+        onNextSegment={startNextSegmentNow}
         onHome={() => {
           setFinished(null);
           router.replace('/');
@@ -260,7 +311,19 @@ export default function Session() {
   );
 }
 
-function CompleteModal({ visible, result, onHome, onHistory }: { visible: boolean; result: { increased: boolean; earnedFreeze: boolean } | null; onHome: () => void; onHistory: () => void }) {
+function CompleteModal({
+  visible,
+  result,
+  onNextSegment,
+  onHome,
+  onHistory,
+}: {
+  visible: boolean;
+  result: { increased: boolean; earnedFreeze: boolean } | null;
+  onNextSegment: () => void;
+  onHome: () => void;
+  onHistory: () => void;
+}) {
   const streak = useStore((s) => s.streak);
   const day = useStore((s) => s.days[dateKey()]);
   return (
@@ -273,7 +336,7 @@ function CompleteModal({ visible, result, onHome, onHistory }: { visible: boolea
           </Ring>
           <Text style={[T.h2, { marginTop: 20, textAlign: 'center' }]}>{day?.mode === 'emergency' ? 'Giữ chuỗi thành công' : 'Hoàn thành 20 phút'}</Text>
           <Text style={[T.dim, { textAlign: 'center', marginTop: 6 }]}>
-            {result?.increased ? `Chuỗi đã tăng lên ${streak.current} ngày.` : 'Bạn đã học thêm hôm nay — tuyệt vời.'} Ngày mai sẽ tiếp tục đoạn video kế tiếp.
+            {result?.increased ? `Chuỗi đã tăng lên ${streak.current} ngày.` : 'Bạn đã hoàn thành thêm một phiên học hôm nay.'} Ngày mai sẽ mở sẵn đoạn video kế tiếp.
           </Text>
           {result?.earnedFreeze ? (
             <View style={{ marginTop: 12 }}>
@@ -281,6 +344,7 @@ function CompleteModal({ visible, result, onHome, onHistory }: { visible: boolea
             </View>
           ) : null}
           <Button title="Về trang chủ" style={{ marginTop: 22, alignSelf: 'stretch' }} onPress={onHome} />
+          <Button title="Học tiếp đoạn kế ngay" variant="secondary" icon="forward.end.fill" style={{ marginTop: 10, alignSelf: 'stretch' }} onPress={onNextSegment} />
           <Button title="Xem lịch sử" variant="ghost" style={{ alignSelf: 'stretch' }} onPress={onHistory} />
         </View>
       </View>

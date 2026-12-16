@@ -19,16 +19,19 @@ export default function Home() {
   const lessons = useStore((s) => s.lessons);
   const cards = useStore((s) => s.cards);
   const setActiveLesson = useStore((s) => s.setActiveLesson);
+  const advanceExtra = useStore((s) => s.advanceExtraSegment);
   const [url, setUrl] = useState('');
 
   const mode = today?.mode ?? 'normal';
   const progress = dayProgress(today);
   const total = totalDuration(mode);
+  const totalMin = Math.round(total / 60);
   const done = !!today?.completed;
   const next = nextStep(today);
   const started = !!today && Object.values(today.steps).some((s) => s.seconds > 0 || s.done);
   const dueCount = dueCards(cards).length;
   const seg = lesson?.segments[Math.min(lesson.currentSegment, lesson.segments.length - 1)];
+  const allSegsDone = !!lesson && lesson.segments.every((x) => !!x.completedAt);
   const minutesLeft = Math.max(0, Math.ceil(((1 - progress) * total) / 60));
 
   const submitUrl = (value = url) => {
@@ -80,8 +83,8 @@ export default function Home() {
         <Card glow style={{ padding: 18 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 18 }}>
             <Ring size={128} stroke={9} progress={progress}>
-              <Text style={[T.num, { fontSize: 34 }]}>{done ? '20' : String(Math.round((progress * total) / 60))}</Text>
-              <Text style={T.small}>/ {Math.round(total / 60)} phút</Text>
+              <Text style={[T.num, { fontSize: 34 }]}>{done ? String(totalMin) : String(Math.round((progress * total) / 60))}</Text>
+              <Text style={T.small}>/ {totalMin} phút</Text>
             </Ring>
             <View style={{ flex: 1 }}>
               <Text style={T.label}>Chuỗi ngày học</Text>
@@ -101,12 +104,16 @@ export default function Home() {
               const st = today?.steps[k];
               const active = !done && k === next;
               return (
-                <View key={k} style={[s.stepChip, st?.done && s.stepDone, active && s.stepActive]}>
+                <Pressable
+                  key={k}
+                  onPress={() => router.push({ pathname: '/session', params: { mode, step: k } })}
+                  style={[s.stepChip, st?.done && s.stepDone, active && s.stepActive]}
+                >
                   <Icon name={st?.done ? 'checkmark.circle.fill' : active ? 'circle.dotted' : 'circle'} size={13} color={st?.done ? C.green : active ? C.blue : C.textFaint} />
                   <Text style={[s.stepText, st?.done && { color: C.text }]} numberOfLines={1}>
                     {STEP_META[k].short}
                   </Text>
-                </View>
+                </Pressable>
               );
             })}
           </View>
@@ -114,10 +121,33 @@ export default function Home() {
           <Button
             style={{ marginTop: 14 }}
             icon={done ? 'checkmark.seal.fill' : started ? 'play.fill' : 'bolt.fill'}
-            title={done ? 'Đã xong hôm nay · Học thêm' : started ? `Tiếp tục: ${STEP_META[next].title}` : 'Bắt đầu 20 phút'}
+            title={
+              done
+                ? mode === 'emergency'
+                  ? 'Đã giữ chuỗi · Học đủ 20 phút'
+                  : 'Đã xong hôm nay · Ôn lại bài'
+                : started
+                  ? `Tiếp tục: ${STEP_META[next].title}`
+                  : 'Bắt đầu 20 phút'
+            }
             variant={done ? 'secondary' : 'primary'}
             onPress={() => router.push({ pathname: '/session', params: { mode: done && mode === 'emergency' ? 'normal' : mode } })}
           />
+          {done && mode === 'normal' ? (
+            <Pressable
+              onPress={() => {
+                if (advanceExtra()) {
+                  router.push({ pathname: '/session', params: { mode: 'normal', step: 'learn' } });
+                } else {
+                  Alert.alert('Đã hết các đoạn có sẵn', 'Hãy dán thêm một link YouTube mới bên dưới để học tiếp.');
+                }
+              }}
+              style={s.emergency}
+            >
+              <Icon name="forward.end.fill" size={13} color={C.blue} />
+              <Text style={{ color: C.blue, fontWeight: '600', fontSize: 14 }}>Học thêm đoạn video kế tiếp</Text>
+            </Pressable>
+          ) : null}
           {!done ? (
             <Pressable onPress={() => router.push({ pathname: '/session', params: { mode: 'emergency' } })} style={s.emergency}>
               <Icon name="timer" size={14} color={C.amber} />
@@ -144,9 +174,10 @@ export default function Home() {
                   <Text style={T.small} numberOfLines={1}>
                     {lesson.channel}
                   </Text>
-                  <View style={{ flexDirection: 'row', gap: 6, marginTop: 2 }}>
+                  <View style={{ flexDirection: 'row', gap: 6, marginTop: 2, flexWrap: 'wrap' }}>
                     <Pill text={`Đoạn ${seg.index + 1}/${lesson.segments.length}`} color={C.blue} bg={C.blueSoft} />
                     <Pill text={`${fmtTime(seg.start)}–${fmtTime(seg.end)}`} />
+                    {allSegsDone ? <Pill icon="checkmark" text="Hoàn tất" color={C.green} bg={C.greenSoft} /> : null}
                   </View>
                 </View>
               </View>
@@ -230,7 +261,7 @@ export default function Home() {
         <NavTile icon="books.vertical" title="Thư viện" sub={`${lessons.length} bài`} onPress={() => router.push('/library')} />
         <NavTile icon="rectangle.stack" title="Từ vựng" sub={`${dueCount} đến hạn · ${cards.length} thẻ`} onPress={() => router.push('/vocab')} />
         <NavTile icon="chart.bar.xaxis" title="Lịch sử" sub="Biểu đồ & streak" onPress={() => router.push('/history')} />
-        <NavTile icon="gearshape" title="Cài đặt" sub="API key · nhắc học" onPress={() => router.push('/settings')} />
+        <NavTile icon="gearshape" title="Cài đặt" sub="API key · giọng đọc" onPress={() => router.push('/settings')} />
       </View>
     </Screen>
   );

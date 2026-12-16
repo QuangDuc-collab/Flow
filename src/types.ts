@@ -16,6 +16,7 @@ export interface VocabItem {
   ipa: string;
   pos: string; // từ loại
   meaningVi: string;
+  note?: string; // ghi chú sắc thái B2–C1 / IELTS paraphrase / collocation
   example: string; // câu ví dụ ngắn (lấy từ transcript)
   sentenceIndex: number; // câu chứa từ trong transcript
   start?: number; // giây bắt đầu phát lại
@@ -56,6 +57,7 @@ export interface Card {
   ipa: string;
   pos: string;
   meaningVi: string;
+  note?: string;
   example: string;
   lessonId?: string;
   videoId?: string;
@@ -101,9 +103,12 @@ export interface StreakState {
   minutes: Record<string, number>;
 }
 
+export type Accent = 'en-GB' | 'en-US';
+
 export interface Settings {
   geminiKey: string;
   geminiModel: string;
+  accent: Accent;
   reminderEnabled: boolean;
   reminderHour: number;
   reminderMinute: number;

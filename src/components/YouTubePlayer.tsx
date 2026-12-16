@@ -1,14 +1,16 @@
 /**
  * Trình phát YouTube nhúng qua IFrame API trong WebView.
  * Hỗ trợ: seek, tua lại, tốc độ (kể cả 0.85x / 1.15x), vòng lặp A–B có khoảng nghỉ,
- * phát 1 đoạn (clip) rồi dừng, và báo thời gian hiện tại ~5 lần/giây.
+ * phát 1 đoạn (clip) rồi dừng, hàng đợi lệnh trước khi ready, và báo thời gian ~5 lần/giây.
  */
 import React, { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, StyleSheet, Text, View } from 'react-native';
 import { WebView, WebViewMessageEvent, WebViewProps } from 'react-native-webview';
 import { C } from '../theme';
 
-const RNWebView = WebView as unknown as React.ComponentType<WebViewProps & { ref?: React.Ref<{ injectJavaScript: (s: string) => void }> }>;
+const RNWebView = WebView as unknown as React.ComponentType<
+  WebViewProps & { ref?: React.Ref<{ injectJavaScript: (s: string) => void }> }
+>;
 
 export interface PlayerHandle {
   play: () => void;
@@ -34,18 +36,24 @@ interface Props {
 
 const html = (videoId: string, start: number) => `<!DOCTYPE html><html><head>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="referrer" content="strict-origin-when-cross-origin">
 <style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}#player{position:absolute;inset:0;width:100%;height:100%}</style>
 </head><body><div id="player"></div>
 <script>
-var player,ready=false,rate=1,loop=null,clip=null,waitTimer=null,lastState=-2;
+var player,ready=false,rate=1,loop=null,clip=null,waitTimer=null,queued=null;
 function post(o){try{window.ReactNativeWebView.postMessage(JSON.stringify(o))}catch(e){}}
 var tag=document.createElement('script');tag.src='https://www.youtube.com/iframe_api';document.head.appendChild(tag);
 function onYouTubeIframeAPIReady(){
   player=new YT.Player('player',{videoId:'${videoId}',width:'100%',height:'100%',
-    playerVars:{playsinline:1,rel:0,modestbranding:1,controls:1,start:${Math.floor(start)},iv_load_policy:3,fs:0,cc_load_policy:0,enablejsapi:1,origin:location.origin},
+    playerVars:{playsinline:1,rel:0,modestbranding:1,controls:1,start:${Math.floor(start)},iv_load_policy:3,fs:0,cc_load_policy:0,enablejsapi:1,origin:'https://www.youtube.com'},
     events:{
-      onReady:function(){ready=true;post({type:'ready',duration:player.getDuration()})},
-      onStateChange:function(e){post({type:'state',state:e.data})},
+      onReady:function(){
+        ready=true;
+        applyRate();
+        post({type:'ready',duration:player.getDuration()});
+        if(queued){var q=queued;queued=null;window.cmd(q);}
+      },
+      onStateChange:function(e){if(e.data===1)applyRate();post({type:'state',state:e.data})},
       onError:function(e){post({type:'error',code:e.data})}
     }});
 }
@@ -62,18 +70,24 @@ setInterval(function(){
   var v=videoEl();if(v&&Math.abs(v.playbackRate-rate)>0.01){v.playbackRate=rate}
   post({type:'time',t:t});
 },200);
-window.cmd=function(c){if(!ready)return;switch(c.type){
-  case 'play':player.playVideo();break;
-  case 'pause':clearWait();player.pauseVideo();break;
-  case 'seek':clearWait();loop=null;clip=null;player.seekTo(c.t,true);if(c.play)player.playVideo();break;
-  case 'rate':rate=c.r;applyRate();break;
-  case 'loop':clearWait();clip=null;loop={start:c.start,end:c.end,gap:c.gap};player.seekTo(c.start,true);player.playVideo();break;
-  case 'clip':clearWait();loop=null;clip={end:c.end};player.seekTo(c.start,true);player.playVideo();break;
-  case 'stop':clearWait();loop=null;clip=null;break;
-}};
+window.cmd=function(c){
+  if(!ready){if(c.type==='rate')rate=c.r;else queued=c;return;}
+  switch(c.type){
+    case 'play':player.playVideo();break;
+    case 'pause':clearWait();player.pauseVideo();break;
+    case 'seek':clearWait();loop=null;clip=null;player.seekTo(c.t,true);if(c.play)player.playVideo();break;
+    case 'rate':rate=c.r;applyRate();break;
+    case 'loop':clearWait();clip=null;loop={start:c.start,end:c.end,gap:c.gap};player.seekTo(c.start,true);player.playVideo();break;
+    case 'clip':clearWait();loop=null;clip={end:c.end};player.seekTo(c.start,true);player.playVideo();break;
+    case 'stop':clearWait();loop=null;clip=null;break;
+  }
+};
 </script></body></html>`;
 
-export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePlayer({ videoId, start = 0, onTime, onEvent, style }, ref) {
+export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePlayer(
+  { videoId, start = 0, onTime, onEvent, style },
+  ref,
+) {
   const web = useRef<{ injectJavaScript: (s: string) => void }>(null);
   const time = useRef(start);
   const [ready, setReady] = useState(false);
@@ -136,8 +150,19 @@ export const YouTubePlayer = forwardRef<PlayerHandle, Props>(function YouTubePla
         style={styles.web}
         onShouldStartLoadWithRequest={(req: { isTopFrame?: boolean; url: string }) => {
           if (req.isTopFrame === false) return true;
-          if (req.url === 'https://www.youtube.com/' || req.url.startsWith('about:')) return true;
-          Linking.openURL(req.url).catch(() => {});
+          const u = req.url ?? '';
+          if (
+            u === 'https://www.youtube.com' ||
+            u === 'https://www.youtube.com/' ||
+            u.startsWith('https://www.youtube.com/embed/') ||
+            u.startsWith('about:') ||
+            u.startsWith('data:')
+          ) {
+            return true;
+          }
+          if (u.startsWith('http://') || u.startsWith('https://')) {
+            Linking.openURL(u).catch(() => {});
+          }
           return false;
         }}
       />

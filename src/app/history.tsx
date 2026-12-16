@@ -34,7 +34,7 @@ export default function History() {
     const k = dateKey(d);
     return { k, d, min: streak.minutes[k] ?? 0, mark: streak.history[k] };
   });
-  const maxMin = Math.max(20, ...last14.map((x) => x.min));
+  const maxMin = Math.max(25, ...last14.map((x) => x.min));
 
   const totalDays = Object.values(streak.history).filter((m) => m === 'done' || m === 'emergency').length;
   const totalMin = Math.round(Object.values(streak.minutes).reduce((a, b) => a + b, 0));
@@ -95,24 +95,40 @@ export default function History() {
 
       <SectionLabel>Số phút mỗi ngày · 14 ngày</SectionLabel>
       <Card>
-        <View style={s.chart}>
-          {last14.map((x) => (
-            <View key={x.k} style={s.barCol}>
-              <View style={{ flex: 1, justifyContent: 'flex-end', width: '100%' }}>
+        <View style={s.chartWrap}>
+          <View style={s.barsArea}>
+            <View style={[s.goal, { bottom: `${(20 / maxMin) * 100}%` }]} pointerEvents="none">
+              <Text style={[T.mono, s.goalLabel]}>20p</Text>
+            </View>
+            {last14.map((x) => (
+              <View key={x.k} style={s.barCol}>
                 <View
                   style={{
-                    height: `${Math.max(2, (x.min / maxMin) * 100)}%`,
+                    width: '100%',
+                    height: `${Math.max(3, Math.min(100, (x.min / maxMin) * 100))}%`,
                     borderRadius: 4,
-                    backgroundColor: x.mark === 'done' ? C.blue : x.mark === 'emergency' ? C.violet : x.min > 0 ? 'rgba(255,255,255,0.25)' : 'rgba(255,255,255,0.06)',
+                    backgroundColor:
+                      x.mark === 'done'
+                        ? C.blue
+                        : x.mark === 'emergency'
+                          ? C.violet
+                          : x.min > 0
+                            ? 'rgba(255,255,255,0.25)'
+                            : 'rgba(255,255,255,0.06)',
                   }}
                 />
               </View>
-              <Text style={[T.mono, { fontSize: 9, color: C.textFaint, marginTop: 4 }]}>{x.d.getDate()}</Text>
-            </View>
-          ))}
+            ))}
+          </View>
+          <View style={s.labelsRow}>
+            {last14.map((x) => (
+              <Text key={x.k} style={[T.mono, { flex: 1, textAlign: 'center', fontSize: 9, color: C.textFaint }]}>
+                {x.d.getDate()}
+              </Text>
+            ))}
+          </View>
         </View>
-        <View style={[s.goal, { bottom: 18 + 16 + ((maxMin - 20) / maxMin) * 0 + (20 / maxMin) * 140 }]} pointerEvents="none" />
-        <Text style={[T.small, { marginTop: 8 }]}>Mục tiêu 20 phút/ngày · {mature} từ đã nhớ vững (khoảng ôn ≥ 21 ngày)</Text>
+        <Text style={[T.small, { marginTop: 10 }]}>Mục tiêu 20 phút/ngày · {mature} từ đã nhớ vững (khoảng ôn ≥ 21 ngày)</Text>
       </Card>
     </Screen>
   );
@@ -144,7 +160,17 @@ const s = StyleSheet.create({
   stat: { flexBasis: '45%', flexGrow: 1, backgroundColor: C.card, borderRadius: 16, padding: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   cell: { width: CELL, height: CELL, borderRadius: 4 },
   legend: { flexDirection: 'row', gap: 14, marginTop: 12 },
-  chart: { flexDirection: 'row', height: 140, gap: 5 },
-  barCol: { flex: 1, alignItems: 'center' },
-  goal: { position: 'absolute', left: 16, right: 16, height: 0, borderTopWidth: 1, borderStyle: 'dashed', borderColor: 'rgba(255,255,255,0.15)' },
+  chartWrap: { gap: 4 },
+  barsArea: { flexDirection: 'row', height: 132, gap: 5, alignItems: 'flex-end', position: 'relative' },
+  barCol: { flex: 1, height: '100%', justifyContent: 'flex-end' },
+  labelsRow: { flexDirection: 'row', gap: 5 },
+  goal: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    borderTopWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(76,141,255,0.35)',
+  },
+  goalLabel: { position: 'absolute', right: 0, top: -13, fontSize: 9, color: C.blue },
 });
