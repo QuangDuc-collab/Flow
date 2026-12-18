@@ -9,6 +9,7 @@ import { fmtDateVi } from '../lib/date';
 import { dayProgress, nextStep, STEP_META, stepsFor, totalDuration } from '../lib/streak';
 import { dueCards } from '../lib/srs';
 import { fmtTime } from '../lib/segment';
+import { computeMastery } from '../lib/mastery';
 import { parseVideoId, thumbUrl } from '../lib/youtube';
 import { SUGGESTED_CHANNELS, SUGGESTED_VIDEOS } from '../data/suggestions';
 
@@ -18,9 +19,11 @@ export default function Home() {
   const lesson = useStore(selectActiveLesson);
   const lessons = useStore((s) => s.lessons);
   const cards = useStore((s) => s.cards);
+  const arcadeBest = useStore((s) => s.arcadeBest);
   const setActiveLesson = useStore((s) => s.setActiveLesson);
   const advanceExtra = useStore((s) => s.advanceExtraSegment);
   const [url, setUrl] = useState('');
+  const mastery = computeMastery(cards, streak, arcadeBest);
 
   const mode = today?.mode ?? 'normal';
   const progress = dayProgress(today);
@@ -73,9 +76,15 @@ export default function Home() {
           </View>
           <Text style={[T.small, { marginTop: 4 }]}>{fmtDateVi()}</Text>
         </View>
-        <Pressable onPress={() => router.push('/settings')} hitSlop={10} style={s.roundBtn}>
-          <Icon name="gearshape" size={17} color={C.textDim} />
-        </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Pressable onPress={() => router.push('/history')} style={s.rankPill}>
+            <Text style={[T.mono, { color: C.blue, fontSize: 12, fontWeight: '700' }]}>{mastery.current.code}</Text>
+            <Text style={{ color: C.textDim, fontSize: 11.5 }}>{mastery.current.band}</Text>
+          </Pressable>
+          <Pressable onPress={() => router.push('/settings')} hitSlop={10} style={s.roundBtn}>
+            <Icon name="gearshape" size={17} color={C.textDim} />
+          </Pressable>
+        </View>
       </View>
 
       {/* Tiến độ hôm nay + streak */}
@@ -256,7 +265,17 @@ export default function Home() {
         ))}
       </View>
 
-      <SectionLabel>Khám phá</SectionLabel>
+      <SectionLabel>Khám phá & Thử thách</SectionLabel>
+      <Pressable onPress={() => router.push('/arcade')} style={({ pressed }) => [s.arcadeBanner, pressed && { opacity: 0.8 }]}>
+        <View style={s.arcadeIcon}>
+          <Icon name="bolt.fill" size={18} color={C.violet} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[T.h3, { fontSize: 15.5 }]}>Phản xạ 60 giây · Speed Recall</Text>
+          <Text style={T.small}>Đua Combo ×5 với kho từ B2–C1 · Kỷ lục {arcadeBest}đ</Text>
+        </View>
+        <Icon name="chevron.right" size={14} color={C.textDim} />
+      </Pressable>
       <View style={s.grid}>
         <NavTile icon="books.vertical" title="Thư viện" sub={`${lessons.length} bài`} onPress={() => router.push('/library')} />
         <NavTile icon="rectangle.stack" title="Từ vựng" sub={`${dueCount} đến hạn · ${cards.length} thẻ`} onPress={() => router.push('/vocab')} />
@@ -282,6 +301,9 @@ function NavTile({ icon, title, sub, onPress }: { icon: any; title: string; sub:
 const s = StyleSheet.create({
   top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 14 },
   logo: { width: 24, height: 24, borderRadius: 7, backgroundColor: C.blue, alignItems: 'center', justifyContent: 'center' },
+  rankPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 99, backgroundColor: C.card, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(76,141,255,0.35)' },
+  arcadeBanner: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: C.card, borderRadius: R.md, padding: 14, marginBottom: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(155,123,255,0.38)' },
+  arcadeIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: C.violetSoft, alignItems: 'center', justifyContent: 'center' },
   roundBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: C.card, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border, alignItems: 'center', justifyContent: 'center' },
   stepRow: { flexDirection: 'row', gap: 6, marginTop: 16 },
   stepChip: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.03)', borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },

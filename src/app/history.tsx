@@ -5,6 +5,7 @@ import { Card, Header, Icon, Screen, SectionLabel } from '../components/ui';
 import { C, T } from '../theme';
 import { addDays, dateKey, startOfDay } from '../lib/date';
 import { FREEZE_EVERY } from '../lib/streak';
+import { computeMastery, computeMilestones } from '../lib/mastery';
 import type { HistoryMark } from '../types';
 
 const WEEKS = 18;
@@ -17,6 +18,10 @@ const markColor = (m?: HistoryMark) =>
 export default function History() {
   const streak = useStore((s) => s.streak);
   const cards = useStore((s) => s.cards);
+  const lessons = useStore((s) => s.lessons);
+  const arcadeBest = useStore((s) => s.arcadeBest);
+  const mastery = computeMastery(cards, streak, arcadeBest);
+  const milestones = computeMilestones(cards, streak, lessons, arcadeBest);
   const today = startOfDay();
 
   // Lưới heatmap: cột = tuần (T2 → CN), hàng = thứ
@@ -43,7 +48,31 @@ export default function History() {
 
   return (
     <Screen>
-      <Header title="Lịch sử học" />
+      <Header title="Lịch sử & Tinh thông" />
+
+      <Card glow style={{ marginBottom: 12 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <View>
+            <Text style={T.label}>Cấp độ hiện tại</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, marginTop: 4 }}>
+              <Text style={[T.h2, { color: C.blue }]}>{mastery.current.code}</Text>
+              <Text style={T.h3}>{mastery.current.band}</Text>
+            </View>
+            <Text style={[T.small, { marginTop: 2 }]}>{mastery.current.title}</Text>
+          </View>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={[T.mono, { fontSize: 22, fontWeight: '700', color: C.violet }]}>{mastery.xp}</Text>
+            <Text style={T.small}>Flow XP</Text>
+          </View>
+        </View>
+        <View style={s.xpTrack}>
+          <View style={[s.xpFill, { width: `${Math.max(4, mastery.progress * 100)}%` }]} />
+        </View>
+        <Text style={[T.small, { marginTop: 6 }]}>
+          {mastery.next ? `Còn ${mastery.xpToNext} XP để nâng lên ${mastery.next.code} (${mastery.next.band})` : 'Bạn đã chạm mốc cao nhất C2.2 · Near-Native!'}
+        </Text>
+      </Card>
+
       <View style={s.stats}>
         <Stat label="Chuỗi hiện tại" value={streak.current} unit="ngày" accent />
         <Stat label="Kỷ lục" value={streak.best} unit="ngày" />
@@ -130,6 +159,22 @@ export default function History() {
         </View>
         <Text style={[T.small, { marginTop: 10 }]}>Mục tiêu 20 phút/ngày · {mature} từ đã nhớ vững (khoảng ôn ≥ 21 ngày)</Text>
       </Card>
+
+      <SectionLabel>Cột mốc thành tựu</SectionLabel>
+      <View style={s.mileGrid}>
+        {milestones.map((m) => (
+          <View key={m.id} style={[s.mileCard, m.unlocked && s.mileUnlocked]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+              <Icon name={m.icon as any} size={17} color={m.unlocked ? C.blue : C.textFaint} />
+              <Text style={[T.mono, { fontSize: 10.5, color: m.unlocked ? C.green : C.textFaint }]}>
+                {m.unlocked ? 'ĐẠT' : m.progressText}
+              </Text>
+            </View>
+            <Text style={{ color: m.unlocked ? C.text : C.textDim, fontWeight: '600', fontSize: 14, marginTop: 8 }}>{m.title}</Text>
+            <Text style={[T.small, { fontSize: 11.5, marginTop: 2 }]}>{m.desc}</Text>
+          </View>
+        ))}
+      </View>
     </Screen>
   );
 }
@@ -173,4 +218,9 @@ const s = StyleSheet.create({
     borderColor: 'rgba(76,141,255,0.35)',
   },
   goalLabel: { position: 'absolute', right: 0, top: -13, fontSize: 9, color: C.blue },
+  xpTrack: { height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.08)', overflow: 'hidden', marginTop: 12 },
+  xpFill: { height: 5, borderRadius: 3, backgroundColor: C.blue },
+  mileGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  mileCard: { flexBasis: '45%', flexGrow: 1, backgroundColor: C.card, borderRadius: 16, padding: 13, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border, opacity: 0.65 },
+  mileUnlocked: { opacity: 1, borderColor: 'rgba(76,141,255,0.4)', backgroundColor: C.card2 },
 });

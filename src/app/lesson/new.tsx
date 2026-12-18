@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Button, Card, Header, Icon, Pill, Screen, SectionLabel } from '../../components/ui';
 import { C, T } from '../../theme';
@@ -63,16 +63,25 @@ export default function NewLesson() {
     addLesson(lesson, true);
     setStatus(hasKey ? 'Gemini đang chỉnh dấu câu & trích xuất từ vựng cho đoạn 1…' : 'Đang dựng câu từ transcript…');
     const { warning } = await ensureSegmentProcessed(lesson.id, 0);
-    const done = () => router.replace('/');
-    if (warning) Alert.alert('Đã tạo bài học', warning, [{ text: 'OK', onPress: done }]);
-    else done();
+    if (warning) {
+      Alert.alert('Đã tạo bài học', warning, [
+        { text: 'Về trang chủ', onPress: () => router.replace('/') },
+        { text: 'Vào học ngay', onPress: () => router.replace('/session') },
+      ]);
+    } else {
+      Alert.alert('Bài học đã sẵn sàng', `${lesson.segments.length} đoạn × ~3 phút. Bạn muốn bắt đầu ngay không?`, [
+        { text: 'Để sau', style: 'cancel', onPress: () => router.replace('/') },
+        { text: 'Học ngay', onPress: () => router.replace('/session') },
+      ]);
+    }
   };
 
   const manualCues = phase === 'manual' && manual.trim() ? parseManualTranscript(manual, meta.durationSec) : [];
   const segCount = result ? splitIntoSegments(result.cues, result.durationSec).length : manualCues.length ? splitIntoSegments(manualCues, meta.durationSec).length : 0;
 
   return (
-    <Screen>
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: C.bg }}>
+      <Screen>
       <Header title="Tạo bài học" />
       {videoId ? (
         <Card style={{ padding: 0, overflow: 'hidden' }}>
@@ -150,7 +159,8 @@ export default function NewLesson() {
           <Button title="Tạo bài từ transcript" icon="doc.text" style={{ marginTop: 16 }} disabled={!manualCues.length || !videoId} onPress={() => create(manualCues, 'manual')} />
         </>
       ) : null}
-    </Screen>
+      </Screen>
+    </KeyboardAvoidingView>
   );
 }
 

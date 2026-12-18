@@ -17,8 +17,17 @@ const GRADES: { g: Grade; label: string; color: string; bg: string }[] = [
   { g: 4, label: 'Dễ', color: C.blue, bg: C.blueSoft },
 ];
 
+interface UndoEntry {
+  snapshot: Card;
+  prevPos: number;
+  prevQueueLen: number;
+  prevCombo: number;
+  wasAgain: boolean;
+}
+
 export function ReviewStep({ onDone, timeUp, mode }: StepProps) {
   const gradeCard = useStore((s) => s.gradeCard);
+  const restoreCard = useStore((s) => s.restoreCard);
   const allCards = useStore((s) => s.cards);
   const [cramMode, setCramMode] = useState(false);
   const [queue, setQueue] = useState<Card[]>(() => {
@@ -30,7 +39,9 @@ export function ReviewStep({ onDone, timeUp, mode }: StepProps) {
   const [typingMode, setTypingMode] = useState(false);
   const [typed, setTyped] = useState('');
   const [spellResult, setSpellResult] = useState<null | { exact: boolean; close: boolean; input: string }>(null);
-  const [stats, setStats] = useState({ done: 0, again: 0 });
+  const [combo, setCombo] = useState(0);
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [stats, setStats] = useState({ done: 0, again: 0, bestCombo: 0 });
   const flip = useRef(new Animated.Value(0)).current;
 
   const card = queue[pos];
@@ -42,14 +53,13 @@ export function ReviewStep({ onDone, timeUp, mode }: StepProps) {
   }, [card, pos]);
 
   const startCram = () => {
-    const extra = [...allCards]
-      .sort((a, b) => a.due - b.due)
-      .slice(0, 10);
+    const extra = [...allCards].sort((a, b) => a.due - b.due).slice(0, 10);
     if (!extra.length) return;
     setCramMode(true);
     setQueue(extra);
     setPos(0);
     setFlipped(false);
+    setUndoStack([]);
   };
 
   const reveal = (fromTyped?: boolean) => {
@@ -72,15 +82,54 @@ export function ReviewStep({ onDone, timeUp, mode }: StepProps) {
 
   const grade = (g: Grade) => {
     if (!card) return;
-    Haptics.selectionAsync().catch(() => {});
-    // Ở chế độ ôn trước (cram), chỉ cập nhật SRS nếu người học bấm Quên/Khó hoặc thẻ thực sự đến hạn
+    const nextCombo = g >= 3 ? combo + 1 : 0;
+    if (nextCombo >= 3) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    } else {
+      Haptics.selectionAsync().catch(() => {});
+    }
+
+    const currentSnapshot = useStore.getState().cards.find((c) => c.id === card.id) ?? card;
+    setUndoStack((u) => [
+      ...u,
+      {
+        snapshot: currentSnapshot,
+        prevPos: pos,
+        prevQueueLen: queue.length,
+        prevCombo: combo,
+        wasAgain: g === 1,
+      },
+    ]);
+
     const updated = !cramMode || g <= 2 ? gradeCard(card.id, g) : card;
-    setStats((st) => ({ done: st.done + 1, again: st.again + (g === 1 ? 1 : 0) }));
+    setCombo(nextCombo);
+    setStats((st) => ({
+      done: st.done + 1,
+      again: st.again + (g === 1 ? 1 : 0),
+      bestCombo: Math.max(st.bestCombo, nextCombo),
+    }));
     if (g === 1 && updated) setQueue((q) => [...q, updated]);
     setFlipped(false);
     setTyped('');
     setSpellResult(null);
     setPos((p) => p + 1);
+  };
+
+  const handleUndo = () => {
+    const last = undoStack[undoStack.length - 1];
+    if (!last) return;
+    Haptics.selectionAsync().catch(() => {});
+    restoreCard(last.snapshot);
+    setUndoStack((u) => u.slice(0, -1));
+    setQueue((q) => q.slice(0, last.prevQueueLen));
+    setPos(last.prevPos);
+    setCombo(last.prevCombo);
+    setStats((st) => ({
+      ...st,
+      done: Math.max(0, st.done - 1),
+      again: Math.max(0, st.again - (last.wasAgain ? 1 : 0)),
+    }));
+    setFlipped(true);
   };
 
   if (!queue.length) {
@@ -96,8 +145,13 @@ export function ReviewStep({ onDone, timeUp, mode }: StepProps) {
   if (!card) {
     return (
       <View style={s.wrap}>
-        <Empty icon="sparkles" title="Đã ôn xong" text={`${stats.done} lượt ôn · ${stats.again} lần quên. Thẻ sẽ quay lại đúng thời điểm vàng.`} />
+        <Empty
+          icon="sparkles"
+          title="Đã ôn xong"
+          text={`${stats.done} lượt ôn · mạch nhớ dài nhất ${stats.bestCombo} thẻ · ${stats.again} lần quên.`}
+        />
         <Button title="Hoàn thành mục" icon="arrow.right" onPress={onDone} />
+        {undoStack.length > 0 ? <Button title="Hoàn tác thẻ vừa chấm" variant="ghost" icon="arrow.uturn.backward" onPress={handleUndo} /> : null}
       </View>
     );
   }
@@ -106,8 +160,16 @@ export function ReviewStep({ onDone, timeUp, mode }: StepProps) {
   return (
     <View style={s.wrap}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Text style={T.label}>{prompt?.kind === 'cloze' ? 'Điền từ còn thiếu' : 'Nhớ lại từ tiếng Anh'}</Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Text style={T.label}>{prompt?.kind === 'cloze' ? 'Điền từ còn thiếu' : 'Nhớ lại từ tiếng Anh'}</Text>
+          {combo >= 2 ? <Pill icon="flame.fill" text={`×${combo}`} color={C.violet} bg={C.violetSoft} /> : null}
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {undoStack.length > 0 ? (
+            <Pressable onPress={handleUndo} hitSlop={8} style={s.undoBtn}>
+              <Icon name="arrow.uturn.backward" size={12} color={C.textDim} />
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={() => {
               Haptics.selectionAsync().catch(() => {});
@@ -116,7 +178,7 @@ export function ReviewStep({ onDone, timeUp, mode }: StepProps) {
             style={[s.modeChip, typingMode && s.modeChipOn]}
           >
             <Icon name="keyboard" size={12} color={typingMode ? C.blue : C.textDim} />
-            <Text style={{ color: typingMode ? C.blue : C.textDim, fontSize: 11.5, fontWeight: '600' }}>Gõ chính tả</Text>
+            <Text style={{ color: typingMode ? C.blue : C.textDim, fontSize: 11.5, fontWeight: '600' }}>Gõ</Text>
           </Pressable>
           <Text style={[T.mono, { color: C.textDim, fontSize: 12 }]}>còn {remaining}</Text>
         </View>
@@ -264,6 +326,7 @@ const s = StyleSheet.create({
   term: { color: C.text, fontSize: 26, fontWeight: '700', letterSpacing: -0.5 },
   grade: { flex: 1, height: 58, borderRadius: R.md, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth, gap: 2 },
   timeUp: { flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center', paddingVertical: 10 },
+  undoBtn: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: C.card, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   modeChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 99, backgroundColor: C.card, borderWidth: StyleSheet.hairlineWidth, borderColor: C.border },
   modeChipOn: { backgroundColor: C.blueSoft, borderColor: C.blue },
   typeBox: { marginTop: 14, backgroundColor: C.bgElev, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: C.borderStrong, paddingHorizontal: 12 },

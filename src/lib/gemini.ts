@@ -261,3 +261,128 @@ export async function lookupFreeDictionary(word: string): Promise<Lookup | null>
     return null;
   }
 }
+
+const SENTENCE_EVAL_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    band: { type: 'STRING' },
+    usedCorrectly: { type: 'BOOLEAN' },
+    feedbackVi: { type: 'STRING' },
+    upgraded: { type: 'STRING' },
+  },
+  required: ['band', 'usedCorrectly', 'feedbackVi', 'upgraded'],
+};
+
+export interface SentenceFeedback {
+  band: string;
+  usedCorrectly: boolean;
+  feedbackVi: string;
+  upgraded: string;
+}
+
+/** Giám khảo IELTS chấm câu người học tự đặt với từ mục tiêu */
+export async function evaluateUserSentence(
+  userSentence: string,
+  targetTerms: string[],
+  key: string,
+  model: string,
+): Promise<SentenceFeedback> {
+  const prompt = `You are a concise IELTS 8.5 Speaking/Writing coach for a Vietnamese B2–C1 learner.
+Target vocabulary to practice: ${targetTerms.join(', ')}.
+Learner's sentence: "${userSentence}"
+
+Evaluate strictly and encouragingly:
+- "band": estimated IELTS lexical/grammatical quality of this sentence (e.g. "6.0", "6.5", "7.0", "7.5", "8.0+").
+- "usedCorrectly": true if at least one target term is used with natural meaning, grammar and collocation.
+- "feedbackVi": concise Vietnamese feedback (1–2 short sentences, max 30 words) pointing out collocation/preposition/grammar accuracy.
+- "upgraded": a refined, natural C1 / Band 8.0+ version of the learner's sentence keeping their original idea and target vocabulary.`;
+  return generate(key, model, prompt, SENTENCE_EVAL_SCHEMA, 30000);
+}
+
+const PRONUNCIATION_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    score: { type: 'INTEGER' },
+    heard: { type: 'STRING' },
+    praiseVi: { type: 'STRING' },
+    tipVi: { type: 'STRING' },
+    focusWords: { type: 'ARRAY', items: { type: 'STRING' } },
+  },
+  required: ['score', 'heard', 'praiseVi', 'tipVi', 'focusWords'],
+};
+
+export interface PronunciationFeedback {
+  score: number;
+  heard: string;
+  praiseVi: string;
+  tipVi: string;
+  focusWords: string[];
+}
+
+async function fileUriToBase64(uri: string): Promise<{ base64: string; mimeType: string }> {
+  const res = await fetch(uri);
+  const blob = await res.blob();
+  const mimeType = blob.type && blob.type.startsWith('audio/') ? blob.type : 'audio/mp4';
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => (typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('Không đọc được file ghi âm.')));
+    reader.onerror = () => reject(new Error('Lỗi đọc dữ liệu âm thanh.'));
+    reader.readAsDataURL(blob);
+  });
+  const comma = dataUrl.indexOf(',');
+  return { base64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl, mimeType };
+}
+
+/** Nghe trực tiếp file ghi âm Shadowing của người học và nhận xét phát âm + ngữ điệu */
+export async function evaluatePronunciation(
+  audioUri: string,
+  targetSentence: string,
+  key: string,
+  model: string,
+): Promise<PronunciationFeedback> {
+  const { base64, mimeType } = await fileUriToBase64(audioUri);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45000);
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.25,
+    responseMimeType: 'application/json',
+    responseSchema: PRONUNCIATION_SCHEMA,
+  };
+  if (/flash/.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+
+  try {
+    const prompt = `Listen carefully to the learner's English shadowing audio attempting this target sentence:
+"${targetSentence}"
+Evaluate pronunciation, word stress, ending sounds, linking, and intonation for an IELTS 6.5–8.0 learner:
+- "score": integer 0–100 (be fair and realistic; if silent/unintelligible give <= 20).
+- "heard": what words you actually heard in the recording.
+- "praiseVi": 1 short Vietnamese phrase on what sounded good (rhythm, clarity, stress, etc.).
+- "tipVi": 1–2 concise Vietnamese sentences explaining the most impactful pronunciation/stress/linking fix.
+- "focusWords": up to 3 specific words from the target sentence that need clearer pronunciation or stress.`;
+
+    const res = await fetch(`${BASE}/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key.trim() },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [{ inlineData: { mimeType, data: base64 } }, { text: prompt }],
+          },
+        ],
+        generationConfig,
+      }),
+      signal: controller.signal,
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message ?? `Gemini lỗi ${res.status}`);
+    const text = json?.candidates?.[0]?.content?.parts?.map((p: any) => p.text ?? '').join('') ?? '';
+    if (!text) throw new Error('Gemini không phản hồi kết quả chấm âm.');
+    return JSON.parse(text.replace(/^```json\s*|```$/g, ''));
+  } catch (e: any) {
+    if (e?.name === 'AbortError') throw new Error('Chấm phát âm quá thời gian, hãy thử câu ngắn hơn.');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}

@@ -27,6 +27,7 @@ export interface BackupPayload {
   cards: Card[];
   streak: StreakState;
   days: Record<string, DayProgress>;
+  arcadeBest?: number;
 }
 
 interface State {
@@ -38,9 +39,11 @@ interface State {
   cards: Card[];
   streak: StreakState;
   days: Record<string, DayProgress>;
+  arcadeBest: number;
 
   init: () => void;
   updateSettings: (p: Partial<Settings>) => void;
+  updateArcadeBest: (score: number) => boolean;
 
   addLesson: (l: Lesson, makeActive?: boolean) => void;
   removeLesson: (id: string) => void;
@@ -49,10 +52,11 @@ interface State {
 
   addCard: (c: Card) => boolean;
   gradeCard: (id: string, grade: Grade) => Card | undefined;
+  restoreCard: (snapshot: Card) => void;
   deleteCard: (id: string) => void;
   queueForReview: (c: Partial<Card> & { term: string; meaningVi: string }) => boolean;
   introduceLessonVocab: (lessonId: string, segIndex: number) => Card[];
-  graduateNewCards: (ids: string[]) => void;
+  graduateNewCards: (ids: string[], weakTerms?: string[]) => void;
 
   ensureToday: () => DayProgress;
   startSession: (mode: DayProgress['mode']) => DayProgress;
@@ -77,6 +81,7 @@ export const useStore = create<State>()(
       cards: [],
       streak: emptyStreak(),
       days: {},
+      arcadeBest: 0,
 
       init: () => {
         const s = get();
@@ -96,6 +101,14 @@ export const useStore = create<State>()(
       },
 
       updateSettings: (p) => set({ settings: { ...get().settings, ...p } }),
+
+      updateArcadeBest: (score) => {
+        if (score > (get().arcadeBest ?? 0)) {
+          set({ arcadeBest: score });
+          return true;
+        }
+        return false;
+      },
 
       addLesson: (l, makeActive = true) =>
         set({ lessons: [l, ...get().lessons.filter((x) => x.id !== l.id)], activeLessonId: makeActive ? l.id : get().activeLessonId }),
@@ -141,6 +154,11 @@ export const useStore = create<State>()(
         return updated;
       },
 
+      restoreCard: (snapshot) =>
+        set({
+          cards: get().cards.map((c) => (c.id === snapshot.id ? snapshot : c)),
+        }),
+
       deleteCard: (id) => set({ cards: get().cards.filter((c) => c.id !== id) }),
 
       queueForReview: (v) => {
@@ -171,8 +189,18 @@ export const useStore = create<State>()(
         return result;
       },
 
-      graduateNewCards: (ids) =>
-        set({ cards: get().cards.map((c) => (ids.includes(c.id) && c.state === 'new' ? schedule(c, 3) : c)) }),
+      graduateNewCards: (ids, weakTerms = []) => {
+        const weakSet = new Set(weakTerms.map(termKey));
+        set({
+          cards: get().cards.map((c) => {
+            if (!ids.includes(c.id)) return c;
+            const isWeak = weakSet.has(termKey(c.term));
+            if (c.state === 'new') return schedule(c, isWeak ? 2 : 3);
+            if (isWeak) return schedule(c, 2);
+            return c;
+          }),
+        });
+      },
 
       ensureToday: () => {
         const k = dateKey();
@@ -322,6 +350,7 @@ export const useStore = create<State>()(
           cards: s.cards,
           streak: s.streak,
           days: s.days,
+          arcadeBest: s.arcadeBest,
         };
         return JSON.stringify(payload);
       },
@@ -338,6 +367,7 @@ export const useStore = create<State>()(
           cards: parsed.cards,
           streak: parsed.streak ? reconcileStreak(parsed.streak) : get().streak,
           days: parsed.days ?? get().days,
+          arcadeBest: typeof parsed.arcadeBest === 'number' ? parsed.arcadeBest : get().arcadeBest,
         });
         return { cards: parsed.cards.length, lessons: parsed.lessons.length };
       },
@@ -350,6 +380,7 @@ export const useStore = create<State>()(
           cards: [],
           streak: emptyStreak(),
           days: {},
+          arcadeBest: 0,
         }),
     }),
     {
